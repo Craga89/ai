@@ -44,6 +44,12 @@ const friendly = (id: string): string => {
   return /\[1m\]/i.test(id) ? `${name} (1M)` : name
 }
 
+// The engine's own hint line carries a "PR #n" pill for a PR it tracked earlier
+// (often merged or on another branch); this band shows the current branch's PR
+// itself, so that pill is dropped from the hint text to avoid a second, stale PR.
+const withoutEnginePr = (hint: string): string =>
+  hint.replace(/PR #\d+\s*(?:·\s*)?/g, '').replace(/\s+/g, ' ').trim().replace(/\s*·$/, '')
+
 const tone = (pct: number): string =>
   pct >= 90 ? 'error' : pct >= 70 ? 'warning' : pct >= 50 ? 'suggestion' : 'success'
 
@@ -159,6 +165,7 @@ export const register: Register = on => {
 
     const { Box, Text, Link } = $.ui.resolve(e)
     const bar = <Text dimColor> | </Text>
+    const hint = withoutEnginePr(e.props.hint)
     const window5 = snap.limits.find(l => l.kind === 'five_hour')
     const window7 = snap.limits.find(l => l.kind === 'seven_day')
     const prColor = snap.pr?.isDraft ? 'inactive' : snap.pr?.state === 'MERGED' ? 'merged' : snap.pr?.state === 'CLOSED' ? 'error' : 'success'
@@ -187,8 +194,8 @@ export const register: Register = on => {
             <Text color={prColor}>PR #{snap.pr.number} {snap.pr.isDraft && snap.pr.state === 'OPEN' ? 'draft' : snap.pr.state.toLowerCase()}</Text>
           </Link>
         ) : null}
-        {e.props.hint ? bar : null}
-        {e.props.hint ? <Text dimColor wrap="truncate-end">{e.props.hint}</Text> : null}
+        {hint ? bar : null}
+        {hint ? <Text dimColor wrap="truncate-end">{hint}</Text> : null}
       </Box>
     )
   })
