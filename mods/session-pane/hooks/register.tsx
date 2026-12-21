@@ -56,6 +56,11 @@ async function out($: Engine, cwd: string, argv: string[]): Promise<string | nul
 // The first readable line of a comment body. Bots open their sticky comments with a
 // hidden HTML marker ("<!-- pr-risk-rating -->"), then a markdown heading and
 // emoji shortcodes; those are dropped so the line says what the comment is about.
+// Cuts a line to `width` cells with an ellipsis; the pane clips its own lines because a
+// Link around a Text does not truncate.
+const clip = (text: string, width: number): string =>
+  text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text
+
 const firstLine = (text: string): string =>
   (
     text
@@ -390,6 +395,16 @@ export const register: Register = (on, options) => {
       )
     }
 
+    // Lines are clipped to the pane's width here, in code: a Link around a Text does not
+    // truncate, so a long title would wrap flush left and break the alignment.
+    const room = Math.max(16, e.props.bodyColumns - 1)
+    const heading = (title: string, count?: number) => (
+      <Box marginTop={1}>
+        <Text weight="bold">{title}</Text>
+        {count === undefined ? null : <Text dimColor> · {count}</Text>}
+      </Box>
+    )
+
     const stack = data.stack
     const totals = stack.reduce(
       (t, p) => ({ add: t.add + p.additions, del: t.del + p.deletions, files: t.files + p.files }),
@@ -398,20 +413,18 @@ export const register: Register = (on, options) => {
     const current = stack.find(p => p.isCurrent)
     const issues = [...new Map(stack.flatMap(p => p.issues).map(i => [i.url, i])).values()]
     const threads = stack.flatMap(p => p.threads.map(t => ({ ...t, pr: p.number })))
-    const notes = stack.flatMap(p => p.notes.map(n => ({ ...n, pr: p.number })))
+    const notes = stack.flatMap(p => p.notes.map(n => ({ ...n, pr: p.number }))).slice(-4)
     const time = new Date(data.at)
     const stamp = `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`
 
     return (
       <Box flexDirection="column">
-        {data.error ? <Text color="error" wrap="truncate-end">{data.error}</Text> : null}
+        {data.error ? <Text color="error">{data.error}</Text> : null}
 
         <Text weight="bold" wrap="truncate-start">{data.cwd ? data.cwd.replace(/^\/(?:Users|home)\/[^/]+/, '~') : 'unknown directory'}</Text>
-        <Text color="suggestion" wrap="truncate-end">⎇ {data.branch ?? 'no branch'}{data.base ? ` ← ${data.base}` : ''}</Text>
+        <Text color="suggestion">{clip(`⎇ ${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}`, room)}</Text>
 
-        <Box marginTop={1}>
-          <Text weight="bold">Summary</Text>
-        </Box>
+        {heading('Summary')}
         {summary.isBusy ? <Text dimColor>Writing summary…</Text> : null}
         {!summary.isBusy && summary.text ? <Text>{summary.text}</Text> : null}
         {!summary.isBusy && !summary.text ? <Text dimColor>No summary yet.</Text> : null}
@@ -421,11 +434,9 @@ export const register: Register = (on, options) => {
           {summary.at > 0 ? <Text dimColor> · written {new Date(summary.at).toLocaleString('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text> : null}
         </Box>
 
-        <Box marginTop={1}>
-          <Text weight="bold">Changes</Text>
-        </Box>
+        {heading('Changes')}
         {stack.length > 0 ? (
-          <Text wrap="truncate-end">
+          <Text>
             {stack.length} PR{stack.length === 1 ? '' : 's'} · {totals.files} files · <Text color="success">+{totals.add}</Text> <Text color="error">−{totals.del}</Text>
           </Text>
         ) : (
@@ -433,121 +444,122 @@ export const register: Register = (on, options) => {
         )}
         {data.uncommitted > 0 ? <Text color="warning">{data.uncommitted} uncommitted file{data.uncommitted === 1 ? '' : 's'}</Text> : null}
         {(current?.commits ?? []).map(c => (
-          <Text dimColor wrap="truncate-end">• {c}</Text>
+          <Text dimColor>{clip(`• ${c}`, room)}</Text>
         ))}
 
-        <Box marginTop={1}>
-          <Text weight="bold">Stack</Text>
-        </Box>
-        {stack.map(p => (
-          <Box flexDirection="column">
+        {heading('Stack', stack.length)}
+        {stack.length === 0 ? <Text dimColor>Nothing stacked.</Text> : null}
+        {stack.map((p, index) => (
+          <Box flexDirection="column" marginTop={index === 0 ? 0 : 1}>
             <Link href={p.url}>
-              <Text wrap="truncate-end">
-                {p.isCurrent ? '▸ ' : '  '}
-                <Text color={ciColor[p.ci]}>{ciMark[p.ci]}</Text> #{p.number} {p.title}
+              <Text>
+                <Text color="claude">{p.isCurrent ? '▸' : ' '}</Text> <Text color={ciColor[p.ci]}>{ciMark[p.ci]}</Text> <Text weight="bold">#{p.number}</Text> {clip(p.title, room - String(p.number).length - 5)}
               </Text>
             </Link>
-            <Text dimColor wrap="truncate-end">
-              {'    '}{p.isDraft ? 'draft · ' : ''}{reviewText(p.review)}{p.approvals > 0 ? ` (${p.approvals} approved)` : ''}{p.queue ? ` · ${p.queue}` : ''} · {p.threads.length} unresolved · +{p.additions} −{p.deletions}{p.merge ? ` · ${p.merge}` : ''}
-            </Text>
-            {p.build || p.preview ? (
-              <Box>
-                <Text>{'    '}</Text>
-                {p.build ? (
-                  <Link href={p.build.url}>
-                    <Text>build <Text color={ciColor[stateMark(p.build.state)]}>{ciMark[stateMark(p.build.state)]}</Text>{p.build.number ? ` #${p.build.number}` : ''}</Text>
-                  </Link>
-                ) : null}
-                {p.preview ? <Text dimColor> · </Text> : null}
-                {p.preview ? (
-                  <Link href={p.preview}>
-                    <Text>preview ↗</Text>
-                  </Link>
-                ) : null}
-              </Box>
-            ) : null}
-            {p.failing.slice(0, 3).map(f => (
-              <Link href={f.url}>
-                <Text color="error" wrap="truncate-end">{'      '}✗ {f.name}</Text>
-              </Link>
-            ))}
-            {p.deploys.length > 0 ? (
-              <Box>
-                <Text>{'    '}</Text>
-                {p.deploys.map(d => (
-                  <Box flexShrink={0}>
-                    <Link href={d.url}>
-                      <Text>{d.env} <Text color={ciColor[stateMark(d.state)]}>{ciMark[stateMark(d.state)]}</Text> #{d.number}</Text>
-                    </Link>
-                    {d.envUrl ? (
-                      <Link href={d.envUrl}>
-                        <Text> ↗</Text>
+            <Box marginLeft={4} flexDirection="column">
+              <Text>
+                <Text color="success">+{p.additions}</Text> <Text color="error">−{p.deletions}</Text>
+                {p.isDraft ? <Text dimColor> · draft</Text> : null}
+                {p.approvals > 0 ? <Text color="success"> · {p.approvals} approved</Text> : null}
+                {p.approvals === 0 && p.review === 'CHANGES_REQUESTED' ? <Text color="error"> · changes requested</Text> : null}
+                {p.approvals === 0 && p.review === 'REVIEW_REQUIRED' ? <Text color="warning"> · review needed</Text> : null}
+                {p.queue ? <Text color="success"> · {p.queue}</Text> : null}
+                {p.threads.length > 0 ? <Text color="warning"> · {p.threads.length} unresolved</Text> : null}
+                {p.merge ? <Text color="warning"> · {p.merge}</Text> : null}
+              </Text>
+              {p.build || p.preview || p.deploys.length > 0 ? (
+                <Box overflow="hidden">
+                  {p.build ? (
+                    <Box flexShrink={0}>
+                      <Link href={p.build.url}>
+                        <Text>build <Text color={ciColor[stateMark(p.build.state)]}>{ciMark[stateMark(p.build.state)]}</Text>{p.build.number ? ` #${p.build.number}` : ''}</Text>
                       </Link>
-                    ) : null}
-                    <Text dimColor>  </Text>
-                  </Box>
-                ))}
-              </Box>
-            ) : null}
+                    </Box>
+                  ) : null}
+                  {p.preview ? (
+                    <Box flexShrink={0}>
+                      <Text dimColor> · </Text>
+                      <Link href={p.preview}>
+                        <Text>preview ↗</Text>
+                      </Link>
+                    </Box>
+                  ) : null}
+                  {p.deploys.map(d => (
+                    <Box flexShrink={0}>
+                      <Text dimColor> · </Text>
+                      <Link href={d.url}>
+                        <Text>{d.env} <Text color={ciColor[stateMark(d.state)]}>{ciMark[stateMark(d.state)]}</Text> #{d.number}</Text>
+                      </Link>
+                      {d.envUrl ? (
+                        <Link href={d.envUrl}>
+                          <Text> ↗</Text>
+                        </Link>
+                      ) : null}
+                    </Box>
+                  ))}
+                </Box>
+              ) : null}
+              {p.failing.slice(0, 3).map(f => (
+                <Link href={f.url}>
+                  <Text color="error">{clip(`✗ ${f.name}`, room - 4)}</Text>
+                </Link>
+              ))}
+            </Box>
           </Box>
         ))}
-        {stack.length === 0 ? <Text dimColor>Nothing stacked.</Text> : null}
 
-        <Box marginTop={1}>
-          <Text weight="bold">Issues</Text>
-        </Box>
+        {heading('Issues', issues.length)}
         {issues.length === 0 ? <Text dimColor>No linked issues.</Text> : null}
         {issues.map(i => (
           <Link href={i.url}>
-            <Text wrap="truncate-end">
-              <Text color={i.state === 'OPEN' ? 'success' : 'merged'}>{i.state === 'OPEN' ? '○' : '●'}</Text> #{i.number} {i.title}
+            <Text>
+              <Text color={i.state === 'OPEN' ? 'success' : 'merged'}>{i.state === 'OPEN' ? '○' : '●'}</Text> <Text weight="bold">#{i.number}</Text> {clip(i.title, room - String(i.number).length - 4)}
             </Text>
           </Link>
         ))}
 
-        <Box marginTop={1}>
-          <Text weight="bold">Comments</Text>
-        </Box>
+        {heading('Comments', threads.length + notes.length)}
         {threads.length === 0 && notes.length === 0 ? <Text dimColor>No open comments.</Text> : null}
-        {threads.slice(0, 8).map(t => (
-          <Link href={t.url}>
-            <Text wrap="truncate-end">
-              <Text color="warning">#{t.pr}</Text> <Text dimColor>{t.path.split('/').pop()}{t.line ? `:${t.line}` : ''}</Text> @{t.author}: {t.text}
-            </Text>
-          </Link>
-        ))}
+        {threads.slice(0, 8).map(t => {
+          const where = `${t.path.split('/').pop()}${t.line ? `:${t.line}` : ''}`
+          const prefix = `#${t.pr} ${where} @${t.author}: `
+          return (
+            <Link href={t.url}>
+              <Text>
+                <Text color="warning">#{t.pr}</Text> <Text dimColor>{where}</Text> @{t.author}: {clip(t.text, room - prefix.length)}
+              </Text>
+            </Link>
+          )
+        })}
         {threads.length > 8 ? <Text dimColor>+{threads.length - 8} more unresolved threads</Text> : null}
-        {notes.slice(-4).map(n => (
-          <Link href={n.url}>
-            <Text wrap="truncate-end">
-              <Text color="suggestion">#{n.pr}</Text> @{n.author}: {n.text}
-            </Text>
-          </Link>
-        ))}
+        {notes.map(n => {
+          const prefix = `#${n.pr} @${n.author}: `
+          return (
+            <Link href={n.url}>
+              <Text>
+                <Text color="suggestion">#{n.pr}</Text> @{n.author}: {clip(n.text, room - prefix.length)}
+              </Text>
+            </Link>
+          )
+        })}
 
-        <Box marginTop={1}>
-          <Text weight="bold">Background</Text>
-        </Box>
+        {heading('Background', work.tasks.length)}
         {work.tasks.length === 0 ? <Text dimColor>Nothing running.</Text> : null}
         {work.tasks.map(t => (
-          <Text wrap="truncate-end">
-            <Text color="warning">{t.type === 'shell' ? '$' : '⟳'}</Text> {t.type}: {firstLine(t.description)}
+          <Text>
+            <Text color="warning">{t.type === 'shell' ? '$' : '⟳'}</Text> {clip(`${t.type}: ${firstLine(t.description)}`, room - 2)}
           </Text>
         ))}
 
-        <Box marginTop={1}>
-          <Text weight="bold">Schedules</Text>
-        </Box>
+        {heading('Schedules', work.crons.length)}
         {work.crons.length === 0 ? <Text dimColor>None scheduled.</Text> : null}
         {work.crons.map(c => (
-          <Text wrap="truncate-end">
-            <Text color="suggestion">{c.recurring ? '↻' : '→'}</Text> <Text dimColor>{c.schedule}</Text> {firstLine(c.prompt)}
+          <Text>
+            <Text color="suggestion">{c.recurring ? '↻' : '→'}</Text> <Text dimColor>{c.schedule}</Text> {clip(firstLine(c.prompt), room - c.schedule.length - 3)}
           </Text>
         ))}
 
-        <Box marginTop={1}>
-          <Text weight="bold">Session</Text>
-        </Box>
+        {heading('Session')}
         <Text dimColor>{data.costUsd === null ? 'cost n/a' : `cost $${data.costUsd.toFixed(2)}`} · updated {stamp}{work.at ? ' · background as of last turn' : ''}</Text>
         <Button key="refresh" label="Refresh" onPress={() => void refresh($, shared)} />
       </Box>
