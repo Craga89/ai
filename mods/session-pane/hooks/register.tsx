@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { Engine, Register } from 'claude-code'
 
-import type { Data, Deploy, Link, Note, StackPr, Thread } from '../types'
+import type { Data, Deploy, Issue, Link, Note, StackPr, Thread } from '../types'
 
 const PANE = 'session'
 const dataAtom = atom({ plugin: 'session-pane', key: 'data' } as const, null, {
-  shape: 'data-3',
+  shape: 'data-4',
 })
 
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
@@ -40,6 +40,7 @@ const firstLine = (text: string): string => (text.split('\n').find(l => l.trim()
 
 const FIELDS =
   'reviewDecision isDraft additions deletions changedFiles mergeStateStatus ' +
+  'closingIssuesReferences(first:5){nodes{number title url state}} ' +
   'commits(last:8){nodes{commit{messageHeadline}}} ' +
   'head:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} ' +
   'reviewThreads(first:50){nodes{isResolved isOutdated path line comments(first:1){nodes{author{login} body url}}}} ' +
@@ -181,6 +182,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
         failing,
         deploys: deploysByBranch.get(row.head) ?? [],
         preview: (previewCtx?.targetUrl as string | undefined) ?? null,
+        issues: ((pr?.closingIssuesReferences?.nodes ?? []) as Issue[]).map(i => ({ number: i.number, title: i.title, url: i.url, state: i.state })),
         merge: pr?.mergeStateStatus === 'DIRTY' ? 'conflicts' : pr?.mergeStateStatus === 'BEHIND' ? 'behind base' : null,
       }
     })
@@ -259,6 +261,7 @@ export const register: Register = (on, options) => {
       { add: 0, del: 0, files: 0 },
     )
     const current = stack.find(p => p.isCurrent)
+    const issues = [...new Map(stack.flatMap(p => p.issues).map(i => [i.url, i])).values()]
     const threads = stack.flatMap(p => p.threads.map(t => ({ ...t, pr: p.number })))
     const notes = stack.flatMap(p => p.notes.map(n => ({ ...n, pr: p.number })))
     const time = new Date(data.at)
@@ -337,6 +340,18 @@ export const register: Register = (on, options) => {
           </Box>
         ))}
         {stack.length === 0 ? <Text dimColor>Nothing stacked.</Text> : null}
+
+        <Box marginTop={1}>
+          <Text weight="bold">Issues</Text>
+        </Box>
+        {issues.length === 0 ? <Text dimColor>No linked issues.</Text> : null}
+        {issues.map(i => (
+          <Link href={i.url}>
+            <Text wrap="truncate-end">
+              <Text color={i.state === 'OPEN' ? 'success' : 'merged'}>{i.state === 'OPEN' ? '○' : '●'}</Text> #{i.number} {i.title}
+            </Text>
+          </Link>
+        ))}
 
         <Box marginTop={1}>
           <Text weight="bold">Comments</Text>

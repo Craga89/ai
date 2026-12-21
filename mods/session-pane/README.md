@@ -5,6 +5,7 @@ A Claude Code mod that opens a pane beside the chat with what is going on in the
 - the working directory and branch (and the branch it is based on)
 - **Changes**: stack totals (PRs, files, additions/deletions), uncommitted files, and the current PR's commit headlines
 - **Stack**: every open PR in the current branch's stack, found by walking base/head branch names, so no `gh` extension is needed. Each row shows CI, review state, unresolved threads, a link to its build and docs preview, failing checks (linked), conflicts or behind-base, and the latest deployment per environment
+- **Issues**: the GitHub issues each PR closes (its linked closing references), deduplicated across the stack
 - **Comments**: unresolved review threads and recent conversation comments across the stack, each a link
 - **Session**: cost so far and a Refresh button
 

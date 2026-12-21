@@ -1,6 +1,7 @@
 export type Thread = { path: string; line: number | null; author: string; text: string; url: string }
 export type Note = { author: string; text: string; url: string }
 export type Link = { name: string; url: string }
+export type Issue = { number: number; title: string; url: string; state: string }
 export type Deploy = { env: string; state: string; number: number; url: string }
 export type StackPr = {
   number: number
@@ -23,6 +24,7 @@ export type StackPr = {
   deploys: Deploy[]
   preview: string | null
   merge: string | null
+  issues: Issue[]
 }
 export type Data = {
   repo: string | null
