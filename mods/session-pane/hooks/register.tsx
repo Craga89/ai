@@ -55,7 +55,7 @@ async function out($: Engine, cwd: string, argv: string[]): Promise<string | nul
 }
 
 // The first readable line of a comment body. Bots open their sticky comments with a
-// hidden HTML marker ("<!-- pr-risk-rating -->"), then a markdown heading and
+// hidden HTML marker ("<!-- some-bot -->"), then a markdown heading and
 // emoji shortcodes; those are dropped so the line says what the comment is about.
 // Cuts a line to `width` cells with an ellipsis; the pane clips its own lines because a
 // Link around a Text does not truncate.
@@ -284,7 +284,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
           state: b.state as string,
           number: b.number as number,
           url: b.web_url as string,
-          envUrl: (b.meta_data?.deployment_environment_url as string | undefined) ?? null,
+          envUrl: (b.meta_data?.['github_deployment_status:environment_url'] as string | undefined) ?? null,
         })
         deploysByBranch.set(b.branch as string, list)
       }
