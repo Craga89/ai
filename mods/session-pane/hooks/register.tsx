@@ -31,6 +31,7 @@ const SAFE_NAME = /^[\w.-]+$/
 interface Shared {
   isRefreshing: boolean
   isSummarising: boolean
+  warpMode: string
   pipeline: string
   ignore: string[]
 }
@@ -69,6 +70,27 @@ const clipStart = (text: string, width: number): string =>
 // Warp's URI scheme: opens a new tab at a folder (warp://action/new_tab?path=<folder>).
 const warpUrl = (folder: string): string => `warp://action/new_tab?path=${encodeURIComponent(folder).replace(/%2F/g, '/')}`
 
+// Splits the focused Warp pane to the right and moves the new pane to a folder, with System
+// Events (needs Accessibility permission for Warp). It refuses, before sending anything, unless
+// the permission is on and a Warp window is the frontmost app, so a stray press never types
+// into another app. The folder arrives as an argument and is shell-quoted by AppleScript.
+const SPLIT_SCRIPT = [
+  'on run argv',
+  '  set quotedFolder to quoted form of (item 1 of argv)',
+  '  tell application "System Events"',
+  '    if UI elements enabled is false then error "Accessibility permission is not enabled for Warp"',
+  '    set frontId to bundle identifier of first process whose frontmost is true',
+  '    if frontId does not start with "dev.warp." then error "Warp is not the frontmost app"',
+  '    keystroke "d" using command down',
+  '    delay 0.8',
+  '    keystroke "cd " & quotedFolder',
+  '    delay 0.1',
+  '    key code 36',
+  '  end tell',
+  '  return "ok"',
+  'end run',
+]
+
 const firstLine = (text: string): string =>
   (
     text
@@ -79,6 +101,42 @@ const firstLine = (text: string): string =>
       .map(l => l.replace(/^[#>\s*-]+/, '').trim())
       .find(Boolean) ?? ''
   ).slice(0, 160)
+
+// The always-works path: a new Warp tab at the folder, through Warp's URI scheme.
+async function openWarpTab($: Engine, folder: string): Promise<void> {
+  try {
+    await $.process.run(['open', warpUrl(folder)])
+  } catch {
+    // nothing more to try
+  }
+}
+
+// "Split in Warp": try a split pane in the current tab, and on any failure (no permission,
+// Warp not in front, osascript missing or slow) open a new tab instead and say why.
+async function openInWarp($: Engine, folder: string, mode: string): Promise<void> {
+  if (mode !== 'split') {
+    await openWarpTab($, folder)
+    $.ui.toast('Opened a new Warp tab.')
+    return
+  }
+  let why = 'the split did not run'
+  try {
+    const script = SPLIT_SCRIPT.flatMap(line => ['-e', line])
+    const run = await $.process.run(['osascript', ...script, folder], { timeoutMs: 10000 })
+    if (run.exitCode === 0) {
+      $.ui.toast('Split a Warp pane in the worktree.')
+      return
+    }
+    why = firstLine(run.stderr)
+      .replace(/^\d+:\d+: execution error: /, '')
+      .replace(/^System Events got an error: /, '')
+      .replace(/\s*\(-?\d+\)\s*$/, '') || why
+  } catch (error) {
+    why = error instanceof Error ? error.message : String(error)
+  }
+  await openWarpTab($, folder)
+  $.ui.toast(`Could not split a pane (${clip(why, 90)}): opened a new Warp tab instead.`)
+}
 
 const NOISE = /<(system-reminder|task-notification|local-command-[a-z]+|command-[a-z]+)\b[\s\S]*?<\/\1>/g
 const NOTABLE = /\b(git\s+(commit|push|merge|rebase|revert)|gh\s+(pr|issue|stack|release)|bk\s+(build|job)|terraform\s+(apply|destroy)|docker\s+(build|push)|pnpm\s+(publish|i\b|install))/
@@ -379,6 +437,7 @@ export const register: Register = (on, options) => {
   const shared: Shared = {
     isRefreshing: false,
     isSummarising: false,
+    warpMode: options.warpOpenMode === 'tab' ? 'tab' : 'split',
     pipeline: typeof options.deploymentsPipeline === 'string' ? options.deploymentsPipeline : '',
     ignore: (typeof options.ignoreCommentMarkers === 'string' ? options.ignoreCommentMarkers : '')
       .split(',')
@@ -497,7 +556,7 @@ export const register: Register = (on, options) => {
 
         {folder ? (
           <Box>
-            <Button key="warp" label="Open in Warp" onPress={() => void $.process.run(['open', warpUrl(folder)]).catch(() => undefined)} />
+            <Button key="warp" label={shared.warpMode === 'split' ? 'Split in Warp' : 'Open in Warp'} onPress={() => void openInWarp($, folder, shared.warpMode)} />
           </Box>
         ) : null}
 

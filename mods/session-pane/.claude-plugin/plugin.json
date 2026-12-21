@@ -1,6 +1,6 @@
 {
   "name": "session-pane",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "A pane beside the chat: what changed in this session, every open PR in the current branch's stack with CI, builds, deployments and review state, and the PR comments to deal with.",
   "license": "MIT",
   "types": "./types/index.d.ts",
@@ -16,6 +16,16 @@
       "title": "Ignore bot comments",
       "description": "Comma-separated names of hidden markers (the text inside <!-- name -->) that bots put at the top of their sticky comments. PR conversation comments carrying one are left out of the Comments section.",
       "default": ""
+    },
+    "warpOpenMode": {
+      "type": "string",
+      "title": "Warp button behaviour",
+      "description": "\"split\" splits the current Warp pane and moves the new pane to the worktree, using macOS Accessibility (it needs Warp enabled under Privacy & Security) and falling back to a new tab if that fails. \"tab\" only opens a new tab and never sends keystrokes.",
+      "default": "split",
+      "options": [
+        "split",
+        "tab"
+      ]
     }
   }
 }
