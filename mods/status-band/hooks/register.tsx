@@ -164,38 +164,67 @@ export const register: Register = on => {
     if (snap === null) return next(e)
 
     const { Box, Text, Link } = $.ui.resolve(e)
-    const bar = <Text dimColor> | </Text>
     const hint = withoutEnginePr(e.props.hint)
     const window5 = snap.limits.find(l => l.kind === 'five_hour')
     const window7 = snap.limits.find(l => l.kind === 'seven_day')
     const prColor = snap.pr?.isDraft ? 'inactive' : snap.pr?.state === 'MERGED' ? 'merged' : snap.pr?.state === 'CLOSED' ? 'error' : 'success'
 
+    // Every segment is a non-shrinking Box holding its own leading separator, so
+    // a narrow terminal clips the row at its right edge instead of breaking a
+    // segment across lines ("1.0" / "m"). Only the engine's hint text, last,
+    // gives way: it truncates with an ellipsis.
     return (
-      <Box>
-        <Text color="claude">{friendly(snap.model)}</Text>
-        {bar}
-        <Text color="warning">{compact(snap.tokens)}/{compact(snap.window)}</Text>
-        <Text dimColor> (</Text>
-        <Text color={tone(snap.percent)}>{snap.percent}%</Text>
-        <Text dimColor>)</Text>
-        {bar}
-        <Text>effort: {snap.effort}</Text>
-        {snap.worktree ? bar : null}
-        {snap.worktree ? <Text color="suggestion">wt: {snap.worktree}</Text> : null}
-        {window5 ? bar : null}
-        {window5 ? <Text>5h <Text color={tone(window5.pct)}>{window5.pct}%</Text> <Text dimColor>@{clock(window5.resetsAt)}</Text></Text> : null}
-        {window7 ? bar : null}
-        {window7 ? <Text>7d <Text color={tone(window7.pct)}>{window7.pct}%</Text> <Text dimColor>@{clock(window7.resetsAt, true)}</Text></Text> : null}
-        {snap.extra ? bar : null}
-        {snap.extra ? <Text>extra <Text color={tone(snap.extra.pct)}>${snap.extra.used.toFixed(2)}/${snap.extra.limit.toFixed(2)}</Text></Text> : null}
-        {snap.pr ? bar : null}
-        {snap.pr ? (
-          <Link href={snap.pr.url}>
-            <Text color={prColor}>PR #{snap.pr.number} {snap.pr.isDraft && snap.pr.state === 'OPEN' ? 'draft' : snap.pr.state.toLowerCase()}</Text>
-          </Link>
+      <Box overflow="hidden">
+        <Box flexShrink={0}>
+          <Text color="claude">{friendly(snap.model)}</Text>
+          <Text dimColor> | </Text>
+          <Text color="warning">{compact(snap.tokens)}/{compact(snap.window)}</Text>
+          <Text dimColor> (</Text>
+          <Text color={tone(snap.percent)}>{snap.percent}%</Text>
+          <Text dimColor>)</Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text dimColor> | </Text>
+          <Text>effort: {snap.effort}</Text>
+        </Box>
+        {snap.worktree ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text color="suggestion">wt: {snap.worktree}</Text>
+          </Box>
         ) : null}
-        {hint ? bar : null}
-        {hint ? <Text dimColor wrap="truncate-end">{hint}</Text> : null}
+        {window5 ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text>5h <Text color={tone(window5.pct)}>{window5.pct}%</Text> <Text dimColor>@{clock(window5.resetsAt)}</Text></Text>
+          </Box>
+        ) : null}
+        {window7 ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text>7d <Text color={tone(window7.pct)}>{window7.pct}%</Text> <Text dimColor>@{clock(window7.resetsAt, true)}</Text></Text>
+          </Box>
+        ) : null}
+        {snap.extra ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text>extra <Text color={tone(snap.extra.pct)}>${snap.extra.used.toFixed(2)}/${snap.extra.limit.toFixed(2)}</Text></Text>
+          </Box>
+        ) : null}
+        {snap.pr ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Link href={snap.pr.url}>
+              <Text color={prColor}>PR #{snap.pr.number} {snap.pr.isDraft && snap.pr.state === 'OPEN' ? 'draft' : snap.pr.state.toLowerCase()}</Text>
+            </Link>
+          </Box>
+        ) : null}
+        {hint ? (
+          <Box flexShrink={1}>
+            <Text dimColor> | </Text>
+            <Text dimColor wrap="truncate-end">{hint}</Text>
+          </Box>
+        ) : null}
       </Box>
     )
   })
