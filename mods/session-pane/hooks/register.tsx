@@ -348,6 +348,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
       }
     }
 
+    // `chain` runs from the trunk up; the pane lists the top of the stack first.
     const stack: StackPr[] = chain.map(row => {
       const pr = repository[`p${row.number}`] as any
       const commits = (pr?.commits?.nodes ?? []) as { commit: { messageHeadline: string } }[]
@@ -409,7 +410,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
         issues: ((pr?.closingIssuesReferences?.nodes ?? []) as Issue[]).map(i => ({ number: i.number, title: i.title, url: i.url, state: i.state })),
         merge: pr?.mergeStateStatus === 'DIRTY' ? 'conflicts' : pr?.mergeStateStatus === 'BEHIND' ? 'behind base' : null,
       }
-    })
+    }).reverse()
 
     await update($, dataAtom, () => ({ ...empty, repo, base: current?.base ?? null, stack }))
     void summarise($, shared, false)
