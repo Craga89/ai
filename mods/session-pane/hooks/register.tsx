@@ -462,6 +462,9 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // Background work and schedules are known only from the events that carry them. Some setups
+  // (an organisation's required security plugin, say) do not deliver Stop and SubagentStop to
+  // modules; the sections then read "Not reported yet" rather than claiming nothing is running.
   // Background work and schedules are known from the events that carry them: Stop and
   // SubagentStop list what is still in flight and what will wake the session; a
   // SubagentStart adds the agent at once so it shows while it runs.
@@ -668,7 +671,7 @@ export const register: Register = (on, options) => {
         })}
 
         {heading('Background', work.tasks.length)}
-        {work.tasks.length === 0 ? <Text dimColor>Nothing running.</Text> : null}
+        {work.tasks.length === 0 ? <Text dimColor>{work.at === 0 ? 'Not reported yet.' : 'Nothing running.'}</Text> : null}
         {work.tasks.map(t => (
           <Text>
             <Text color="warning">{t.type === 'shell' ? '$' : '⟳'}</Text> {clip(`${t.type}: ${firstLine(t.description)}`, room - 2)}
@@ -676,7 +679,7 @@ export const register: Register = (on, options) => {
         ))}
 
         {heading('Schedules', work.crons.length)}
-        {work.crons.length === 0 ? <Text dimColor>None scheduled.</Text> : null}
+        {work.crons.length === 0 ? <Text dimColor>{work.at === 0 ? 'Not reported yet.' : 'None scheduled.'}</Text> : null}
         {work.crons.map(c => (
           <Text>
             <Text color="suggestion">{c.recurring ? '↻' : '→'}</Text> <Text dimColor>{c.schedule}</Text> {clip(firstLine(c.prompt), room - c.schedule.length - 3)}

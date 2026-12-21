@@ -8,7 +8,7 @@ A Claude Code mod that opens a pane beside the chat with what is going on in the
 - **Stack**: every open PR in the current branch's stack, found by walking base/head branch names, so no `gh` extension is needed, listed with the top of the stack (the PR furthest from the trunk) first. Each row shows CI, review state and approvals, merge-queue position or auto-merge, unresolved threads, a link to its build and docs preview, failing checks (linked), conflicts or behind-base, and the latest deployment per environment with a link to its URL
 - **Issues**: the GitHub issues each PR closes (its linked closing references), deduplicated across the stack
 - **Comments**: unresolved review threads and recent conversation comments across the stack, each a link
-- **Background**: subagents, shells and monitors still running, and **Schedules**: crons and wakeups that will wake the session (as of the end of the last turn; a subagent shows as soon as it starts)
+- **Background**: subagents, shells and monitors still running, and **Schedules**: crons and wakeups that will wake the session (as of the end of the last turn; a subagent shows as soon as it starts). They depend on the `Stop` and `SubagentStop` events reaching the mod; if something above it in the hook chain does not deliver them, both sections say "Not reported yet"
 - **Session**: cost so far and a Refresh button
 
 It refreshes at session start, after each turn, after `gh` / `git` commands and every two minutes. `/session-pane` opens it. The terminal docks it beside the transcript in fullscreen from 110 columns and otherwise draws it above the prompt; unasked, it waits until the terminal is 144 columns wide.
