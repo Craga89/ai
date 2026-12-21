@@ -8,6 +8,7 @@ export type Snap = {
   percent: number
   effort: string
   worktree: string | null
+  cwd: string
   limits: Limit[]
   extra: Extra | null
   pr: Pr | null

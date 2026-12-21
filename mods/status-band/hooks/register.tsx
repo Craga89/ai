@@ -4,7 +4,7 @@ import type { Engine, Register } from 'claude-code'
 import type { Extra, Limit, Pr, Snap } from '../types'
 
 const snapAtom = atom({ plugin: 'status-band', key: 'snap' } as const, null, {
-  shape: 'snap-1',
+  shape: 'snap-2',
 })
 
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
@@ -17,6 +17,9 @@ interface Shared {
   extraAt: number
   prUrl: string | null
 }
+
+// Warp's URI scheme: opens a new tab at a folder (warp://action/new_tab?path=<folder>).
+const warpUrl = (folder: string): string => `warp://action/new_tab?path=${encodeURIComponent(folder).replace(/%2F/g, '/')}`
 
 const compact = (n: number): string =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}m` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
@@ -43,6 +46,12 @@ const friendly = (id: string): string => {
       : id
   return /\[1m\]/i.test(id) ? `${name} (1M)` : name
 }
+
+// The engine's own hint line carries a "PR #n" pill for a PR it tracked earlier
+// (often merged or on another branch); this band shows the current branch's PR
+// itself, so that pill is dropped from the hint text to avoid a second, stale PR.
+const withoutEnginePr = (hint: string): string =>
+  hint.replace(/PR #\d+\s*(?:·\s*)?/g, '').replace(/\s+/g, ' ').trim().replace(/\s*·$/, '')
 
 const tone = (pct: number): string =>
   pct >= 90 ? 'error' : pct >= 70 ? 'warning' : pct >= 50 ? 'suggestion' : 'success'
@@ -109,6 +118,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
       percent: Math.round(usage.context.percent ?? 0),
       effort: typeof effortSetting === 'string' ? effortSetting : 'medium',
       worktree,
+      cwd,
       limits,
       extra: shared.extra,
       pr,
@@ -158,37 +168,69 @@ export const register: Register = on => {
     if (snap === null) return next(e)
 
     const { Box, Text, Link } = $.ui.resolve(e)
-    const bar = <Text dimColor> | </Text>
+    const hint = withoutEnginePr(e.props.hint)
     const window5 = snap.limits.find(l => l.kind === 'five_hour')
     const window7 = snap.limits.find(l => l.kind === 'seven_day')
     const prColor = snap.pr?.isDraft ? 'inactive' : snap.pr?.state === 'MERGED' ? 'merged' : snap.pr?.state === 'CLOSED' ? 'error' : 'success'
 
+    // Every segment is a non-shrinking Box holding its own leading separator, so
+    // a narrow terminal clips the row at its right edge instead of breaking a
+    // segment across lines ("1.0" / "m"). Only the engine's hint text, below,
+    // gives way: it truncates with an ellipsis.
+    //
+    // The band is the first row and the engine's own hint text (agents, shells,
+    // `esc to interrupt`) sits on a second row beneath it.
     return (
-      <Box>
-        <Text color="claude">{friendly(snap.model)}</Text>
-        {bar}
-        <Text color="warning">{compact(snap.tokens)}/{compact(snap.window)}</Text>
-        <Text dimColor> (</Text>
-        <Text color={tone(snap.percent)}>{snap.percent}%</Text>
-        <Text dimColor>)</Text>
-        {bar}
-        <Text>effort: {snap.effort}</Text>
-        {snap.worktree ? bar : null}
-        {snap.worktree ? <Text color="suggestion">wt: {snap.worktree}</Text> : null}
-        {window5 ? bar : null}
-        {window5 ? <Text>5h <Text color={tone(window5.pct)}>{window5.pct}%</Text> <Text dimColor>@{clock(window5.resetsAt)}</Text></Text> : null}
-        {window7 ? bar : null}
-        {window7 ? <Text>7d <Text color={tone(window7.pct)}>{window7.pct}%</Text> <Text dimColor>@{clock(window7.resetsAt, true)}</Text></Text> : null}
-        {snap.extra ? bar : null}
-        {snap.extra ? <Text>extra <Text color={tone(snap.extra.pct)}>${snap.extra.used.toFixed(2)}/${snap.extra.limit.toFixed(2)}</Text></Text> : null}
-        {snap.pr ? bar : null}
-        {snap.pr ? (
-          <Link href={snap.pr.url}>
-            <Text color={prColor}>PR #{snap.pr.number} {snap.pr.isDraft && snap.pr.state === 'OPEN' ? 'draft' : snap.pr.state.toLowerCase()}</Text>
-          </Link>
+      <Box flexDirection="column">
+        <Box overflow="hidden">
+        <Box flexShrink={0}>
+          <Text color="claude">{friendly(snap.model)}</Text>
+          <Text dimColor> | </Text>
+          <Text color="warning">{compact(snap.tokens)}/{compact(snap.window)}</Text>
+          <Text dimColor> (</Text>
+          <Text color={tone(snap.percent)}>{snap.percent}%</Text>
+          <Text dimColor>)</Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text dimColor> | </Text>
+          <Text>effort: {snap.effort}</Text>
+        </Box>
+        {snap.worktree ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Link href={warpUrl(snap.cwd)}>
+              <Text color="suggestion">wt: {snap.worktree}</Text>
+            </Link>
+          </Box>
         ) : null}
-        {e.props.hint ? bar : null}
-        {e.props.hint ? <Text dimColor wrap="truncate-end">{e.props.hint}</Text> : null}
+        {window5 ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text>5h <Text color={tone(window5.pct)}>{window5.pct}%</Text> <Text dimColor>@{clock(window5.resetsAt)}</Text></Text>
+          </Box>
+        ) : null}
+        {window7 ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text>7d <Text color={tone(window7.pct)}>{window7.pct}%</Text> <Text dimColor>@{clock(window7.resetsAt, true)}</Text></Text>
+          </Box>
+        ) : null}
+        {snap.extra ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Text>extra <Text color={tone(snap.extra.pct)}>${snap.extra.used.toFixed(2)}/${snap.extra.limit.toFixed(2)}</Text></Text>
+          </Box>
+        ) : null}
+        {snap.pr ? (
+          <Box flexShrink={0}>
+            <Text dimColor> | </Text>
+            <Link href={snap.pr.url}>
+              <Text color={prColor}>PR #{snap.pr.number} {snap.pr.isDraft && snap.pr.state === 'OPEN' ? 'draft' : snap.pr.state.toLowerCase()}</Text>
+            </Link>
+          </Box>
+        ) : null}
+        </Box>
+        {hint ? <Text dimColor wrap="truncate-end">{hint}</Text> : null}
       </Box>
     )
   })
