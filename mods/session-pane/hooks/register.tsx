@@ -12,12 +12,24 @@ const workAtom = atom({ plugin: 'session-pane', key: 'work' } as const, { tasks:
   shape: 'work-1',
 })
 
+const summaryAtom = atom({ plugin: 'session-pane', key: 'summary' } as const, { text: null, at: 0, isBusy: false, error: null }, {
+  shape: 'summary-1',
+})
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const SUMMARY_SYSTEM =
+  "You write the short status summary at the top of a developer's coding-session sidebar. " +
+  'Plain English, no markdown, no bullet points, no headings: two or three short sentences, about 60 words at most. ' +
+  'Say what changed in this session, then where the pull requests stand if that matters. ' +
+  'Use only the facts you are given; never invent files, causes or results.'
+
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
 const PR_RELEVANT = /\b(gh\s+(pr|stack)|git\s+(push|checkout|switch|worktree|commit|merge|rebase))\b/
 const SAFE_NAME = /^[\w.-]+$/
 
 interface Shared {
   isRefreshing: boolean
+  isSummarising: boolean
   pipeline: string
   ignore: string[]
 }
@@ -54,6 +66,55 @@ const firstLine = (text: string): string =>
       .map(l => l.replace(/^[#>\s*-]+/, '').trim())
       .find(Boolean) ?? ''
   ).slice(0, 160)
+
+// What changed in this session, written by Claude: commits since the session began, the
+// uncommitted diff and the stack's state go in as facts, a few sentences come out. It is
+// generated automatically at most once a day (the summary is kept with its timestamp) and
+// again whenever the Regenerate button asks.
+async function summarise($: Engine, shared: Shared, isForced: boolean): Promise<void> {
+  if (shared.isSummarising) return
+  const now = await $.clock.now()
+  const previous = await read($, summaryAtom)
+  if (!isForced && previous.at > 0 && now - previous.at < DAY_MS) return
+  const data = await read($, dataAtom)
+  if (data === null) return
+
+  shared.isSummarising = true
+  await update($, summaryAtom, s => ({ ...s, isBusy: true, error: null }))
+  try {
+    const cwd = await $.session.cwd()
+    const since = new Date((await $.session.usage()).startedAt).toISOString()
+    const commits = ((await out($, cwd, ['git', 'log', `--since=${since}`, '--format=%h %s', '-n', '30'])) ?? '').trim()
+    const diffStat = ((await out($, cwd, ['git', 'diff', '--stat', 'HEAD'])) ?? '').trim()
+    if (!commits && data.uncommitted === 0) {
+      await update($, summaryAtom, () => ({ text: 'Nothing has changed in this session yet.', at: 0, isBusy: false, error: null }))
+      return
+    }
+
+    const stackFacts = data.stack
+      .map(p => `#${p.number} ${p.title} (${p.isDraft ? 'draft, ' : ''}CI ${p.ci}, ${p.approvals} approvals, ${p.threads.length} unresolved threads, +${p.additions} -${p.deletions}${p.isCurrent ? ', current' : ''})`)
+      .join('\n')
+    const facts = [
+      `Branch: ${data.branch ?? 'unknown'}${data.base ? ` (based on ${data.base})` : ''}`,
+      `Commits made since the session started:\n${commits || '(none)'}`,
+      `Uncommitted changes (${data.uncommitted} files):\n${diffStat || '(none)'}`,
+      `Open pull requests in the stack:\n${stackFacts || '(none)'}`,
+    ]
+      .join('\n\n')
+      .slice(0, 8000)
+
+    const reply = await $.model.complete({ model: 'haiku', system: SUMMARY_SYSTEM, prompt: facts, maxTokens: 300, effort: 'low' })
+    await update($, summaryAtom, () =>
+      reply.isAnswered
+        ? { text: reply.text.trim(), at: now, isBusy: false, error: null }
+        : { text: previous.text, at: previous.at, isBusy: false, error: `Could not write a summary (${reply.reason}).` },
+    )
+  } catch (error) {
+    await update($, summaryAtom, s => ({ ...s, isBusy: false, error: `Summary failed: ${error instanceof Error ? error.message : String(error)}` }))
+  } finally {
+    shared.isSummarising = false
+  }
+}
 
 const FIELDS =
   'reviewDecision isDraft additions deletions changedFiles mergeStateStatus ' +
@@ -126,6 +187,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
 
     if (chain.length === 0) {
       await update($, dataAtom, () => ({ ...empty, repo }))
+      void summarise($, shared, false)
       return
     }
 
@@ -223,6 +285,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
     })
 
     await update($, dataAtom, () => ({ ...empty, repo, base: current?.base ?? null, stack }))
+    void summarise($, shared, false)
   } catch (error) {
     await update($, dataAtom, d => ({
       repo: d?.repo ?? null, cwd: d?.cwd ?? null, branch: d?.branch ?? null, base: d?.base ?? null, stack: d?.stack ?? [],
@@ -246,6 +309,7 @@ const reviewText = (r: string | null): string =>
 export const register: Register = (on, options) => {
   const shared: Shared = {
     isRefreshing: false,
+    isSummarising: false,
     pipeline: typeof options.deploymentsPipeline === 'string' ? options.deploymentsPipeline : '',
     ignore: (typeof options.ignoreCommentMarkers === 'string' ? options.ignoreCommentMarkers : '')
       .split(',')
@@ -315,6 +379,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     const data = await read($, dataAtom)
     const work = await read($, workAtom)
+    const summary = await read($, summaryAtom)
     const { Box, Text, Link, Button } = $.ui.resolve(e)
 
     if (data === null) {
@@ -343,6 +408,18 @@ export const register: Register = (on, options) => {
 
         <Text weight="bold" wrap="truncate-start">{data.cwd ? data.cwd.replace(/^\/(?:Users|home)\/[^/]+/, '~') : 'unknown directory'}</Text>
         <Text color="suggestion" wrap="truncate-end">⎇ {data.branch ?? 'no branch'}{data.base ? ` ← ${data.base}` : ''}</Text>
+
+        <Box marginTop={1}>
+          <Text weight="bold">Summary</Text>
+        </Box>
+        {summary.isBusy ? <Text dimColor>Writing summary…</Text> : null}
+        {!summary.isBusy && summary.text ? <Text>{summary.text}</Text> : null}
+        {!summary.isBusy && !summary.text ? <Text dimColor>No summary yet.</Text> : null}
+        {summary.error ? <Text color="error">{summary.error}</Text> : null}
+        <Box>
+          <Button key="regenerate" label="Regenerate" onPress={() => void summarise($, shared, true)} />
+          {summary.at > 0 ? <Text dimColor> · written {new Date(summary.at).toLocaleString('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text> : null}
+        </Box>
 
         <Box marginTop={1}>
           <Text weight="bold">Changes</Text>

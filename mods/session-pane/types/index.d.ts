@@ -5,6 +5,7 @@ export type Issue = { number: number; title: string; url: string; state: string 
 export type Deploy = { env: string; state: string; number: number; url: string; envUrl: string | null }
 export type Task = { id: string; type: string; status: string; description: string }
 export type Cron = { id: string; schedule: string; recurring: boolean; prompt: string }
+export type Summary = { text: string | null; at: number; isBusy: boolean; error: string | null }
 export type Work = { tasks: Task[]; crons: Cron[]; at: number }
 export type StackPr = {
   number: number
@@ -45,6 +46,6 @@ export type Data = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'session-pane': { data: Data | null; work: Work }
+    'session-pane': { data: Data | null; work: Work; summary: Summary }
   }
 }

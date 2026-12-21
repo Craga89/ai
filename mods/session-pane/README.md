@@ -3,6 +3,7 @@
 A Claude Code mod that opens a pane beside the chat with what is going on in the current session:
 
 - the working directory and branch (and the branch it is based on)
+- **Summary**: a few sentences from Claude (the `haiku` model, through the session's own client) on what changed in the session: commits since it began, the uncommitted diff and the stack's state. It is written automatically at most once a day and kept; the Regenerate button writes a new one on demand
 - **Changes**: stack totals (PRs, files, additions/deletions), uncommitted files, and the current PR's commit headlines
 - **Stack**: every open PR in the current branch's stack, found by walking base/head branch names, so no `gh` extension is needed. Each row shows CI, review state and approvals, merge-queue position or auto-merge, unresolved threads, a link to its build and docs preview, failing checks (linked), conflicts or behind-base, and the latest deployment per environment with a link to its URL
 - **Issues**: the GitHub issues each PR closes (its linked closing references), deduplicated across the stack
