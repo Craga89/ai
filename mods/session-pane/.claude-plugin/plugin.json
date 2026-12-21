@@ -1,6 +1,6 @@
 {
   "name": "session-pane",
-  "version": "0.8.1",
+  "version": "0.9.1",
   "description": "A pane beside the chat: what changed in this session, every open PR in the current branch's stack with CI, builds, deployments and review state, and the PR comments to deal with.",
   "license": "MIT",
   "types": "./types/index.d.ts",

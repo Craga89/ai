@@ -7,8 +7,10 @@ export type Task = { id: string; type: string; status: string; description: stri
 export type Cron = { id: string; schedule: string; recurring: boolean; prompt: string }
 export type Summary = { text: string | null; at: number; isBusy: boolean; error: string | null }
 export type Work = { tasks: Task[]; crons: Cron[]; at: number }
+export type Prefs = { showMerged: boolean }
 export type StackPr = {
   number: number
+  state: string
   title: string
   url: string
   branch: string
@@ -46,6 +48,6 @@ export type Data = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'session-pane': { data: Data | null; work: Work; summary: Summary }
+    'session-pane': { data: Data | null; work: Work; summary: Summary; prefs: Prefs }
   }
 }

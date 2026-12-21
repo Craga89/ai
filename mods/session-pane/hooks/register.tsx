@@ -24,6 +24,10 @@ const SUMMARY_SYSTEM =
   'Say what the session set out to do and what changed or was decided across all of it, not just the latest step, then where things stand and anything left open. ' +
   'Use only the facts you are given; never invent files, causes or results.'
 
+const prefsAtom = atom({ plugin: 'session-pane', key: 'prefs' } as const, { showMerged: true }, {
+  shape: 'prefs-1',
+})
+
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
 const PR_RELEVANT = /\b(gh\s+(pr|stack)|git\s+(push|checkout|switch|worktree|commit|merge|rebase))\b/
 const SAFE_NAME = /^[\w.-]+$/
@@ -38,6 +42,7 @@ interface Shared {
 
 interface Row {
   number: number
+  state: string
   title: string
   url: string
   draft: boolean
@@ -205,7 +210,7 @@ async function summarise($: Engine, shared: Shared, isForced: boolean): Promise<
     }
 
     const stackFacts = data.stack
-      .map(p => `#${p.number} ${p.title} (${p.isDraft ? 'draft, ' : ''}CI ${p.ci}, ${p.approvals} approvals, ${p.threads.length} unresolved threads, +${p.additions} -${p.deletions}${p.isCurrent ? ', current' : ''})`)
+      .map(p => `#${p.number} ${p.title} (${p.state === 'OPEN' ? '' : `${p.state.toLowerCase()}, `}${p.isDraft ? 'draft, ' : ''}CI ${p.ci}, ${p.approvals} approvals, ${p.threads.length} unresolved threads, +${p.additions} -${p.deletions}${p.isCurrent ? ', current' : ''})`)
       .join('\n')
     const facts = [
       conversation.text,
@@ -262,42 +267,80 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
       return
     }
 
-    const listing = await out($, cwd, [
-      'gh', 'api', '--paginate', `repos/${repo}/pulls?state=open&per_page=100`,
-      '--jq', '.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref} | @json',
+    // The newest pull request whose head is this branch, open or merged. GitHub ignores the head
+    // filter when nothing matches and lists unrelated PRs, so the rows are checked against the branch.
+    const headRows = await out($, cwd, [
+      'gh', 'api', `repos/${repo}/pulls?state=all&head=${owner}:${encodeURIComponent(branch)}&per_page=5`,
+      '--jq',
+      '.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref, state: (if .merged_at != null then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end)} | @json',
     ])
-    if (listing === null) {
-      await update($, dataAtom, d => ({ ...(d ?? empty), at, error: 'Could not list pull requests (is gh logged in?).' }))
+    if (headRows === null) {
+      await update($, dataAtom, d => ({ ...(d ?? empty), at, error: 'Could not look up the pull request (is gh logged in?).' }))
       return
     }
-    const rows = listing.split('\n').filter(Boolean).map(l => JSON.parse(l) as Row)
-    const byHead = new Map(rows.map(r => [r.head, r]))
-    const byBase = new Map<string, Row[]>()
-    for (const r of rows) byBase.set(r.base, [...(byBase.get(r.base) ?? []), r])
+    const found = headRows.split('\n').filter(Boolean).map(l => JSON.parse(l) as Row).filter(r => r.head === branch)
+    const current = found.find(r => r.state === 'OPEN') ?? found[0]
+    let chain: Row[] = []
 
-    const current = byHead.get(branch)
-    const chain: Row[] = []
+    // GitHub's native stack lists every PR in it, merged ones too, in order from the trunk up.
     if (current) {
-      const down: Row[] = [current]
+      const stackRaw = await out($, cwd, [
+        'gh', 'api', 'graphql', '-f',
+        `query=query{repository(owner:"${owner}",name:"${name}"){pullRequest(number:${current.number}){stack{entries(first:50){nodes{position pullRequest{number title url isDraft state merged headRefName baseRefName}}}}}}}`,
+      ])
+      let entries: { position: number; pullRequest: any }[] = []
+      try {
+        entries = stackRaw ? (JSON.parse(stackRaw)?.data?.repository?.pullRequest?.stack?.entries?.nodes ?? []) : []
+      } catch {
+        entries = []
+      }
+      chain = [...entries]
+        .sort((x, y) => x.position - y.position)
+        .map(e => ({
+          number: e.pullRequest.number as number,
+          title: e.pullRequest.title as string,
+          url: e.pullRequest.url as string,
+          draft: e.pullRequest.isDraft as boolean,
+          head: e.pullRequest.headRefName as string,
+          base: e.pullRequest.baseRefName as string,
+          state: e.pullRequest.merged ? 'MERGED' : (e.pullRequest.state as string),
+        }))
+    }
+
+    // No native stack: walk the open PRs' base and head branch names instead (merged layers are
+    // not linked that way, so they can only appear through the native stack).
+    if (chain.length === 0 && current?.state === 'OPEN') {
+      const listing = await out($, cwd, [
+        'gh', 'api', '--paginate', `repos/${repo}/pulls?state=open&per_page=100`,
+        '--jq', '.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref, state: "OPEN"} | @json',
+      ])
+      const rows = (listing ?? '').split('\n').filter(Boolean).map(l => JSON.parse(l) as Row)
+      const byHead = new Map(rows.map(r => [r.head, r]))
+      const byBase = new Map<string, Row[]>()
+      for (const r of rows) byBase.set(r.base, [...(byBase.get(r.base) ?? []), r])
+
+      const start = byHead.get(branch) ?? current
+      const down: Row[] = [start]
       while (down.length < 20) {
         const parent = byHead.get(down[0]!.base)
         if (!parent || down.includes(parent)) break
         down.unshift(parent)
       }
       const up: Row[] = []
-      const seen = new Set([current.head])
-      const queue = [current.head]
+      const seen = new Set([start.head])
+      const queue = [start.head]
       while (queue.length > 0 && up.length < 12) {
         const head = queue.shift()!
-        for (const child of [...(byBase.get(head) ?? [])].sort((a, b) => a.number - b.number)) {
+        for (const child of [...(byBase.get(head) ?? [])].sort((x, y) => x.number - y.number)) {
           if (seen.has(child.head)) continue
           seen.add(child.head)
           up.push(child)
           queue.push(child.head)
         }
       }
-      chain.push(...down, ...up)
+      chain = [...down, ...up]
     }
+    if (chain.length === 0 && current) chain = [current]
 
     if (chain.length === 0) {
       await update($, dataAtom, () => ({ ...empty, repo }))
@@ -366,36 +409,42 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
         text: firstLine(n.body ?? ''),
         url: n.url ?? row.url,
       }))
+      // Merged and closed PRs keep their size and linked issues; what only matters while a PR is
+      // open (CI, review, threads, comments, queue, conflicts, builds) is left empty for them.
+      const isOpen = row.state === 'OPEN'
       return {
         number: row.number,
+        state: row.state,
         title: row.title,
         url: row.url,
         branch: row.head,
         isDraft: row.draft,
         isCurrent: row.head === branch,
         ci: rollup === 'SUCCESS' ? 'success' : rollup === 'FAILURE' || rollup === 'ERROR' ? 'failure' : rollup ? 'pending' : 'none',
-        review: (pr?.reviewDecision as string | null) ?? null,
+        review: isOpen ? ((pr?.reviewDecision as string | null) ?? null) : null,
         additions: pr?.additions ?? 0,
         deletions: pr?.deletions ?? 0,
         files: pr?.changedFiles ?? 0,
         commits: commits.map(c => c.commit.messageHeadline),
-        threads,
-        notes,
+        threads: isOpen ? threads : [],
+        notes: isOpen ? notes : [],
         noteCount: pr?.comments?.totalCount ?? 0,
-        build: buildCtx
+        build: isOpen && buildCtx
           ? { state: buildCtx.state as string, number: Number(/builds\/(\d+)/.exec(buildCtx.targetUrl)?.[1]) || null, url: buildCtx.targetUrl as string }
           : null,
-        failing,
-        deploys: deploysByBranch.get(row.head) ?? [],
-        preview: (previewCtx?.targetUrl as string | undefined) ?? null,
-        approvals: ((pr?.latestOpinionatedReviews?.nodes ?? []) as { state: string }[]).filter(r => r.state === 'APPROVED').length,
-        queue: pr?.mergeQueueEntry
+        failing: isOpen ? failing : [],
+        deploys: isOpen ? (deploysByBranch.get(row.head) ?? []) : [],
+        preview: isOpen ? ((previewCtx?.targetUrl as string | undefined) ?? null) : null,
+        approvals: isOpen ? ((pr?.latestOpinionatedReviews?.nodes ?? []) as { state: string }[]).filter(r => r.state === 'APPROVED').length : 0,
+        queue: !isOpen
+          ? null
+          : pr?.mergeQueueEntry
           ? `queued #${pr.mergeQueueEntry.position} (${String(pr.mergeQueueEntry.state).toLowerCase().replace(/_/g, ' ')})`
           : pr?.autoMergeRequest
             ? `auto-merge on (${String(pr.autoMergeRequest.mergeMethod).toLowerCase()})`
             : null,
         issues: ((pr?.closingIssuesReferences?.nodes ?? []) as Issue[]).map(i => ({ number: i.number, title: i.title, url: i.url, state: i.state })),
-        merge: pr?.mergeStateStatus === 'DIRTY' ? 'conflicts' : pr?.mergeStateStatus === 'BEHIND' ? 'behind base' : null,
+        merge: !isOpen ? null : pr?.mergeStateStatus === 'DIRTY' ? 'conflicts' : pr?.mergeStateStatus === 'BEHIND' ? 'behind base' : null,
       }
     }).reverse()
 
@@ -499,6 +548,7 @@ export const register: Register = (on, options) => {
     const data = await read($, dataAtom)
     const work = await read($, workAtom)
     const summary = await read($, summaryAtom)
+    const prefs = await read($, prefsAtom)
     const { Box, Text, Link, Button } = $.ui.resolve(e)
 
     if (data === null) {
@@ -512,6 +562,7 @@ export const register: Register = (on, options) => {
     // Lines are clipped to the pane's width here, in code: a Link around a Text does not
     // truncate, so a long title would wrap flush left and break the alignment.
     const room = Math.max(16, e.props.bodyColumns - 1)
+    const warpLabel = shared.warpMode === 'split' ? 'Split in Warp' : 'Open in Warp'
     const heading = (title: string, count?: number) => (
       <Box marginTop={1}>
         <Text weight="bold">{title}</Text>
@@ -520,12 +571,15 @@ export const register: Register = (on, options) => {
     )
 
     const folder = data.cwd
-    const stack = data.stack
+    const all = data.stack
+    const mergedCount = all.filter(p => p.state !== 'OPEN').length
+    // Merged and closed layers are shown by default; the toggle beside "Changes" hides them.
+    const stack = prefs.showMerged ? all : all.filter(p => p.state === 'OPEN')
     const totals = stack.reduce(
       (t, p) => ({ add: t.add + p.additions, del: t.del + p.deletions, files: t.files + p.files }),
       { add: 0, del: 0, files: 0 },
     )
-    const current = stack.find(p => p.isCurrent)
+    const current = all.find(p => p.isCurrent)
     const issues = [...new Map(stack.flatMap(p => p.issues).map(i => [i.url, i])).values()]
     const threads = stack.flatMap(p => p.threads.map(t => ({ ...t, pr: p.number })))
     const notes = stack.flatMap(p => p.notes.map(n => ({ ...n, pr: p.number }))).slice(-4)
@@ -543,25 +597,33 @@ export const register: Register = (on, options) => {
         ) : (
           <Text dimColor>unknown directory</Text>
         )}
-        <Text color="suggestion">{clip(`⎇ ${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}`, room)}</Text>
+        <Box justifyContent="space-between">
+          <Text color="suggestion">{clip(`⎇ ${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}`, room - (folder ? warpLabel.length + 4 : 0))}</Text>
+          {folder ? <Button key="warp" label={warpLabel} onPress={() => void openInWarp($, folder, shared.warpMode)} /> : null}
+        </Box>
 
-        {folder ? (
+        <Box marginTop={1} justifyContent="space-between">
+          <Text weight="bold">Summary</Text>
           <Box>
-            <Button key="warp" label={shared.warpMode === 'split' ? 'Split in Warp' : 'Open in Warp'} onPress={() => void openInWarp($, folder, shared.warpMode)} />
+            {summary.at > 0 ? <Text dimColor>written {new Date(summary.at).toLocaleString('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} </Text> : null}
+            <Button key="regenerate" label="Regenerate" onPress={() => void summarise($, shared, true)} />
           </Box>
-        ) : null}
-
-        {heading('Summary')}
+        </Box>
         {summary.isBusy ? <Text dimColor>Writing summary…</Text> : null}
         {!summary.isBusy && summary.text ? <Text>{summary.text}</Text> : null}
         {!summary.isBusy && !summary.text ? <Text dimColor>No summary yet.</Text> : null}
         {summary.error ? <Text color="error">{summary.error}</Text> : null}
-        <Box>
-          <Button key="regenerate" label="Regenerate" onPress={() => void summarise($, shared, true)} />
-          {summary.at > 0 ? <Text dimColor> · written {new Date(summary.at).toLocaleString('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text> : null}
-        </Box>
 
-        {heading('Changes')}
+        <Box marginTop={1} justifyContent="space-between">
+          <Text weight="bold">Changes</Text>
+          {mergedCount > 0 ? (
+            <Button
+              key="merged"
+              label={prefs.showMerged ? `Hide merged · ${mergedCount}` : `Show merged · ${mergedCount}`}
+              onPress={() => void update($, prefsAtom, p => ({ showMerged: !p.showMerged }))}
+            />
+          ) : null}
+        </Box>
         {stack.length > 0 ? (
           <Text>
             {stack.length} PR{stack.length === 1 ? '' : 's'} · {totals.files} files · <Text color="success">+{totals.add}</Text> <Text color="error">−{totals.del}</Text>
@@ -580,12 +642,13 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column" marginTop={index === 0 ? 0 : 1}>
             <Link href={p.url}>
               <Text>
-                <Text color="claude">{p.isCurrent ? '▸' : ' '}</Text> <Text color={ciColor[p.ci]}>{ciMark[p.ci]}</Text> <Text weight="bold">#{p.number}</Text> {clip(p.title, room - String(p.number).length - 5)}
+                <Text color="claude">{p.isCurrent ? '▸' : ' '}</Text> <Text color={p.state === 'OPEN' ? ciColor[p.ci] : 'merged'}>{p.state === 'OPEN' ? ciMark[p.ci] : '●'}</Text> <Text weight="bold">#{p.number}</Text> <Text dimColor={p.state !== 'OPEN'}>{clip(p.title, room - String(p.number).length - 5)}</Text>
               </Text>
             </Link>
             <Box marginLeft={4} flexDirection="column">
               <Text>
                 <Text color="success">+{p.additions}</Text> <Text color="error">−{p.deletions}</Text>
+                {p.state !== 'OPEN' ? <Text color="merged"> · {p.state.toLowerCase()}</Text> : null}
                 {p.isDraft ? <Text dimColor> · draft</Text> : null}
                 {p.approvals > 0 ? <Text color="success"> · {p.approvals} approved</Text> : null}
                 {p.approvals === 0 && p.review === 'CHANGES_REQUESTED' ? <Text color="error"> · changes requested</Text> : null}
@@ -686,9 +749,11 @@ export const register: Register = (on, options) => {
           </Text>
         ))}
 
-        {heading('Session')}
+        <Box marginTop={1} justifyContent="space-between">
+          <Text weight="bold">Session</Text>
+          <Button key="refresh" label="Refresh" onPress={() => void refresh($, shared)} />
+        </Box>
         <Text dimColor>{data.costUsd === null ? 'cost n/a' : `cost $${data.costUsd.toFixed(2)}`} · updated {stamp}{work.at ? ' · background as of last turn' : ''}</Text>
-        <Button key="refresh" label="Refresh" onPress={() => void refresh($, shared)} />
       </Box>
     )
   })
