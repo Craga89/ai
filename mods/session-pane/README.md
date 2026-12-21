@@ -37,8 +37,15 @@ Set the option in `settings.json`:
 }
 ```
 
-## Split in Warp: permission and safety
+## Split in Warp: Hammerspoon setup and safety
 
-The **Split in Warp** button drives Warp with macOS System Events: it sends `⌘D`, then types `cd '<folder>'` and presses Return. That needs Warp to be allowed under **System Settings → Privacy & Security → Accessibility** (on recent macOS, "Device Control and Data Access"), and a relaunch of Warp after enabling it. Before sending anything it checks that the permission is on and that Warp is the frontmost app; otherwise it opens a new tab instead.
+The **Split in Warp** button asks [Hammerspoon](https://www.hammerspoon.org) to split the focused Warp pane and move the new pane to the folder. Warp itself needs no special permission, which matters: giving a terminal the macOS Accessibility permission lets every process started from it send keystrokes to other apps. Only Hammerspoon holds that permission here.
 
-Granting that permission to Warp lets *every* process started from Warp send keystrokes to other apps, not only this mod. If you would rather not, set the `warpOpenMode` option to `tab`: the button then only opens a new tab through Warp's URL scheme and never sends keystrokes.
+Setup, once:
+
+1. Install Hammerspoon and enable it under **System Settings → Privacy & Security → Accessibility** (on recent macOS, "Device Control and Data Access").
+2. Add the contents of [`hammerspoon/warp-split.lua`](hammerspoon/warp-split.lua) to your `~/.hammerspoon/init.lua` and reload the config. It registers a `warp-split` URL handler and writes `~/.hammerspoon/warp-split.ready` so the mod can tell it is installed.
+
+What the handler does: for `hammerspoon://warp-split?path=<folder>` it checks that the path is an existing folder, then (at most once every three seconds) sends `⌘D`, types `cd '<folder>'` and presses Return, only when Warp is the frontmost app. Otherwise it opens a new Warp tab. Any local process can open that URL, so it is limited to exactly that: a split and a `cd` to a folder that exists.
+
+If Hammerspoon is not running, the handler is missing, or anything fails, the button opens a new Warp tab instead and a toast says why. Set the `warpOpenMode` option to `tab` to skip Hammerspoon entirely.

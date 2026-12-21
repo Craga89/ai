@@ -70,27 +70,6 @@ const clipStart = (text: string, width: number): string =>
 // Warp's URI scheme: opens a new tab at a folder (warp://action/new_tab?path=<folder>).
 const warpUrl = (folder: string): string => `warp://action/new_tab?path=${encodeURIComponent(folder).replace(/%2F/g, '/')}`
 
-// Splits the focused Warp pane to the right and moves the new pane to a folder, with System
-// Events (needs Accessibility permission for Warp). It refuses, before sending anything, unless
-// the permission is on and a Warp window is the frontmost app, so a stray press never types
-// into another app. The folder arrives as an argument and is shell-quoted by AppleScript.
-const SPLIT_SCRIPT = [
-  'on run argv',
-  '  set quotedFolder to quoted form of (item 1 of argv)',
-  '  tell application "System Events"',
-  '    if UI elements enabled is false then error "Accessibility permission is not enabled for Warp"',
-  '    set frontId to bundle identifier of first process whose frontmost is true',
-  '    if frontId does not start with "dev.warp." then error "Warp is not the frontmost app"',
-  '    keystroke "d" using command down',
-  '    delay 0.8',
-  '    keystroke "cd " & quotedFolder',
-  '    delay 0.1',
-  '    key code 36',
-  '  end tell',
-  '  return "ok"',
-  'end run',
-]
-
 const firstLine = (text: string): string =>
   (
     text
@@ -111,8 +90,11 @@ async function openWarpTab($: Engine, folder: string): Promise<void> {
   }
 }
 
-// "Split in Warp": try a split pane in the current tab, and on any failure (no permission,
-// Warp not in front, osascript missing or slow) open a new tab instead and say why.
+// "Split in Warp": ask Hammerspoon (which has the Accessibility permission, so Warp does not need
+// it) to split the focused Warp pane and cd the new pane to the folder, through the warp-split URL
+// handler in hammerspoon/warp-split.lua. If Hammerspoon is not running, the handler is not
+// installed (it leaves a marker file when it loads) or the request fails, open a new Warp tab
+// instead and say why. Hammerspoon itself falls back to a new tab when Warp is not frontmost.
 async function openInWarp($: Engine, folder: string, mode: string): Promise<void> {
   if (mode !== 'split') {
     await openWarpTab($, folder)
@@ -121,16 +103,21 @@ async function openInWarp($: Engine, folder: string, mode: string): Promise<void
   }
   let why = 'the split did not run'
   try {
-    const script = SPLIT_SCRIPT.flatMap(line => ['-e', line])
-    const run = await $.process.run(['osascript', ...script, folder], { timeoutMs: 10000 })
-    if (run.exitCode === 0) {
-      $.ui.toast('Split a Warp pane in the worktree.')
-      return
+    const ready = await $.process.run(
+      ['sh', '-c', 'pgrep -x Hammerspoon >/dev/null && test -f "$HOME/.hammerspoon/warp-split.ready"'],
+      { timeoutMs: 5000 },
+    )
+    if (ready.exitCode !== 0) {
+      why = 'Hammerspoon is not running, or its warp-split handler is not installed'
+    } else {
+      const url = `hammerspoon://warp-split?path=${encodeURIComponent(folder).replace(/%2F/g, '/')}`
+      const sent = await $.process.run(['open', '-g', url], { timeoutMs: 5000 })
+      if (sent.exitCode === 0) {
+        $.ui.toast('Asked Hammerspoon to split a Warp pane in the worktree.')
+        return
+      }
+      why = firstLine(sent.stderr) || 'Hammerspoon did not accept the request'
     }
-    why = firstLine(run.stderr)
-      .replace(/^\d+:\d+: execution error: /, '')
-      .replace(/^System Events got an error: /, '')
-      .replace(/\s*\(-?\d+\)\s*$/, '') || why
   } catch (error) {
     why = error instanceof Error ? error.message : String(error)
   }

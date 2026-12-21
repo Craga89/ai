@@ -1,6 +1,6 @@
 {
   "name": "session-pane",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "A pane beside the chat: what changed in this session, every open PR in the current branch's stack with CI, builds, deployments and review state, and the PR comments to deal with.",
   "license": "MIT",
   "types": "./types/index.d.ts",
@@ -20,7 +20,7 @@
     "warpOpenMode": {
       "type": "string",
       "title": "Warp button behaviour",
-      "description": "\"split\" splits the current Warp pane and moves the new pane to the worktree, using macOS Accessibility (it needs Warp enabled under Privacy & Security) and falling back to a new tab if that fails. \"tab\" only opens a new tab and never sends keystrokes.",
+      "description": "\"split\" splits the current Warp pane and moves the new pane to the worktree, by asking Hammerspoon to do it (see hammerspoon/warp-split.lua); it falls back to a new tab if Hammerspoon or its handler is missing. \"tab\" only opens a new tab and never sends keystrokes.",
       "default": "split",
       "options": [
         "split",
