@@ -19,6 +19,7 @@ const SAFE_NAME = /^[\w.-]+$/
 interface Shared {
   isRefreshing: boolean
   pipeline: string
+  ignore: string[]
 }
 
 interface Row {
@@ -40,7 +41,19 @@ async function out($: Engine, cwd: string, argv: string[]): Promise<string | nul
   }
 }
 
-const firstLine = (text: string): string => (text.split('\n').find(l => l.trim()) ?? '').trim().slice(0, 160)
+// The first readable line of a comment body. Bots open their sticky comments with a
+// hidden HTML marker ("<!-- pr-risk-rating -->"), then a markdown heading and
+// emoji shortcodes; those are dropped so the line says what the comment is about.
+const firstLine = (text: string): string =>
+  (
+    text
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/(^|\s):[a-z][a-z0-9_+-]*:(?=\s|$)/g, '$1')
+      .replace(/\*\*|__|`/g, '')
+      .split('\n')
+      .map(l => l.replace(/^[#>\s*-]+/, '').trim())
+      .find(Boolean) ?? ''
+  ).slice(0, 160)
 
 const FIELDS =
   'reviewDecision isDraft additions deletions changedFiles mergeStateStatus ' +
@@ -50,7 +63,7 @@ const FIELDS =
   'commits(last:8){nodes{commit{messageHeadline}}} ' +
   'head:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} ' +
   'reviewThreads(first:50){nodes{isResolved isOutdated path line comments(first:1){nodes{author{login} body url}}}} ' +
-  'comments(last:3){totalCount nodes{author{login} body url}}'
+  'comments(last:10){totalCount nodes{author{login} body url}}'
 
 // Everything is asked fresh on a trigger. The stack is found from the open PRs'
 // head/base branch names, so it needs no extension: walk down from the current
@@ -167,7 +180,11 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
           text: firstLine(t.comments.nodes[0]?.body ?? ''),
           url: t.comments.nodes[0]?.url ?? row.url,
         }))
-      const notes: Note[] = ((pr?.comments?.nodes ?? []) as any[]).map(n => ({
+      // Bot-managed sticky comments open with a hidden marker ("<!-- name -->"); any listed
+      // in the ignoreCommentMarkers option is left out.
+      const notes: Note[] = ((pr?.comments?.nodes ?? []) as any[])
+        .filter(n => !shared.ignore.some(m => String(n.body ?? '').includes(`<!-- ${m}`)))
+        .map(n => ({
         author: n.author?.login ?? 'unknown',
         text: firstLine(n.body ?? ''),
         url: n.url ?? row.url,
@@ -230,6 +247,10 @@ export const register: Register = (on, options) => {
   const shared: Shared = {
     isRefreshing: false,
     pipeline: typeof options.deploymentsPipeline === 'string' ? options.deploymentsPipeline : '',
+    ignore: (typeof options.ignoreCommentMarkers === 'string' ? options.ignoreCommentMarkers : '')
+      .split(',')
+      .map(m => m.trim())
+      .filter(Boolean),
   }
 
   on('session.start', async ($, e, next) => {

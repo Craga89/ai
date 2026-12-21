@@ -16,6 +16,7 @@ It refreshes at session start, after each turn, after `gh` / `git` commands and 
 
 - [`gh`](https://cli.github.com), logged in. Everything but deployments needs only this.
 - Optional, for deployments: the [Buildkite CLI](https://github.com/buildkite/cli) (`bk`), logged in, and the `deploymentsPipeline` option set to the slug of the pipeline whose builds are your deployments (each build's branch is the PR's branch, and the environment is read from `BUILDKITE_GITHUB_DEPLOYMENT_ENVIRONMENT`). Left empty, deployments are hidden.
+- Optional, to cut noise: the `ignoreCommentMarkers` option, a comma-separated list of the hidden markers (`<!-- name -->`) that bots put at the top of their sticky comments. PR conversation comments carrying one are left out of the Comments section.
 
 ## Install
 
@@ -26,5 +27,11 @@ It refreshes at session start, after each turn, after `gh` / `git` commands and 
 Set the option in `settings.json`:
 
 ```json
-{ "pluginConfigs": { "session-pane@craga89-ai": { "options": { "deploymentsPipeline": "my-deployments" } } } }
+{
+  "pluginConfigs": {
+    "session-pane@craga89-ai": {
+      "options": { "deploymentsPipeline": "my-deployments", "ignoreCommentMarkers": "risk-bot,docs-preview" }
+    }
+  }
+}
 ```
