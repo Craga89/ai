@@ -1,0 +1,12 @@
+{
+  "name": "craga89-ai",
+  "description": "Personal Claude Code skills and mods.",
+  "owner": { "name": "Craig Thompson" },
+  "plugins": [
+    {
+      "name": "status-band",
+      "source": "./mods/status-band",
+      "description": "A status row under the prompt showing model, context, effort, worktree, 5h/7d/extra usage and the current branch's PR."
+    }
+  ]
+}
