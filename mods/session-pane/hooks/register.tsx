@@ -61,6 +61,13 @@ async function out($: Engine, cwd: string, argv: string[]): Promise<string | nul
 const clip = (text: string, width: number): string =>
   text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text
 
+// Cuts a line from its left, keeping the end: a path is read from the right.
+const clipStart = (text: string, width: number): string =>
+  text.length > width ? `…${text.slice(text.length - Math.max(1, width - 1))}` : text
+
+// Warp's URI scheme: opens a new tab at a folder (warp://action/new_tab?path=<folder>).
+const warpUrl = (folder: string): string => `warp://action/new_tab?path=${encodeURIComponent(folder).replace(/%2F/g, '/')}`
+
 const firstLine = (text: string): string =>
   (
     text
@@ -405,6 +412,7 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    const folder = data.cwd
     const stack = data.stack
     const totals = stack.reduce(
       (t, p) => ({ add: t.add + p.additions, del: t.del + p.deletions, files: t.files + p.files }),
@@ -421,8 +429,20 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         {data.error ? <Text color="error">{data.error}</Text> : null}
 
-        <Text weight="bold" wrap="truncate-start">{data.cwd ? data.cwd.replace(/^\/(?:Users|home)\/[^/]+/, '~') : 'unknown directory'}</Text>
+        {folder ? (
+          <Link href={warpUrl(folder)}>
+            <Text weight="bold">{clipStart(folder.replace(/^\/(?:Users|home)\/[^/]+/, '~'), room)}</Text>
+          </Link>
+        ) : (
+          <Text dimColor>unknown directory</Text>
+        )}
         <Text color="suggestion">{clip(`⎇ ${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}`, room)}</Text>
+
+        {folder ? (
+          <Box>
+            <Button key="warp" label="Open in Warp" onPress={() => void $.process.run(['open', warpUrl(folder)]).catch(() => undefined)} />
+          </Box>
+        ) : null}
 
         {heading('Summary')}
         {summary.isBusy ? <Text dimColor>Writing summary…</Text> : null}
