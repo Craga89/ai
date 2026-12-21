@@ -1,0 +1,28 @@
+# session-pane
+
+A Claude Code mod that opens a pane beside the chat with what is going on in the current session:
+
+- the working directory and branch (and the branch it is based on)
+- **Changes**: stack totals (PRs, files, additions/deletions), uncommitted files, and the current PR's commit headlines
+- **Stack**: every open PR in the current branch's stack, found by walking base/head branch names, so no `gh` extension is needed. Each row shows CI, review state, unresolved threads, a link to its build and docs preview, failing checks (linked), conflicts or behind-base, and the latest deployment per environment
+- **Comments**: unresolved review threads and recent conversation comments across the stack, each a link
+- **Session**: cost so far and a Refresh button
+
+It refreshes at session start, after each turn, after `gh` / `git` commands and every two minutes. `/session-pane` opens it. The terminal docks it beside the transcript in fullscreen from 110 columns and otherwise draws it above the prompt; unasked, it waits until the terminal is 144 columns wide.
+
+## Requirements
+
+- [`gh`](https://cli.github.com), logged in. Everything but deployments needs only this.
+- Optional, for deployments: the [Buildkite CLI](https://github.com/buildkite/cli) (`bk`), logged in, and the `deploymentsPipeline` option set to the slug of the pipeline whose builds are your deployments (each build's branch is the PR's branch, and the environment is read from `BUILDKITE_GITHUB_DEPLOYMENT_ENVIRONMENT`). Left empty, deployments are hidden.
+
+## Install
+
+```
+/plugin install session-pane --marketplace Craga89/ai
+```
+
+Set the option in `settings.json`:
+
+```json
+{ "pluginConfigs": { "session-pane@craga89-ai": { "options": { "deploymentsPipeline": "my-deployments" } } } }
+```

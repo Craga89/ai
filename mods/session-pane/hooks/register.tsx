@@ -1,0 +1,369 @@
+import { atom, read, update } from 'claude-code'
+import type { Engine, Register } from 'claude-code'
+
+import type { Data, Deploy, Link, Note, StackPr, Thread } from '../types'
+
+const PANE = 'session'
+const dataAtom = atom({ plugin: 'session-pane', key: 'data' } as const, null, {
+  shape: 'data-3',
+})
+
+const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+const PR_RELEVANT = /\b(gh\s+(pr|stack)|git\s+(push|checkout|switch|worktree|commit|merge|rebase))\b/
+const SAFE_NAME = /^[\w.-]+$/
+
+interface Shared {
+  isRefreshing: boolean
+  pipeline: string
+}
+
+interface Row {
+  number: number
+  title: string
+  url: string
+  draft: boolean
+  head: string
+  base: string
+}
+
+// Runs a command and answers its stdout, or null when it fails to start or exits non-zero.
+async function out($: Engine, cwd: string, argv: string[]): Promise<string | null> {
+  try {
+    const r = await $.process.run(argv, { cwd, env: { PATH }, timeoutMs: 30000 })
+    return r.exitCode === 0 ? r.stdout : null
+  } catch {
+    return null
+  }
+}
+
+const firstLine = (text: string): string => (text.split('\n').find(l => l.trim()) ?? '').trim().slice(0, 160)
+
+const FIELDS =
+  'reviewDecision isDraft additions deletions changedFiles mergeStateStatus ' +
+  'commits(last:8){nodes{commit{messageHeadline}}} ' +
+  'head:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} ' +
+  'reviewThreads(first:50){nodes{isResolved isOutdated path line comments(first:1){nodes{author{login} body url}}}} ' +
+  'comments(last:3){totalCount nodes{author{login} body url}}'
+
+// Everything is asked fresh on a trigger. The stack is found from the open PRs'
+// head/base branch names, so it needs no extension: walk down from the current
+// branch's PR to the trunk, then up through every PR based on it.
+async function refresh($: Engine, shared: Shared): Promise<void> {
+  if (shared.isRefreshing) return
+  shared.isRefreshing = true
+  const at = await $.clock.now()
+  try {
+    const cwd = await $.session.cwd()
+    const costUsd = (await $.session.usage()).cost?.usd ?? null
+    const branch = (await out($, cwd, ['git', 'rev-parse', '--abbrev-ref', 'HEAD']))?.trim() ?? null
+    const uncommitted = ((await out($, cwd, ['git', 'status', '--porcelain'])) ?? '').split('\n').filter(Boolean).length
+    const empty: Data = { repo: null, cwd, branch, base: null, stack: [], uncommitted, costUsd, at, error: null }
+
+    const repoInfo = await out($, cwd, ['gh', 'repo', 'view', '--json', 'nameWithOwner'])
+    const repo = repoInfo ? (JSON.parse(repoInfo) as { nameWithOwner: string }).nameWithOwner : null
+    const [owner, name] = repo?.split('/') ?? []
+    if (!repo || !owner || !name || !SAFE_NAME.test(owner) || !SAFE_NAME.test(name) || !branch) {
+      await update($, dataAtom, () => ({ ...empty, error: repo ? null : 'No GitHub repository found for this directory.' }))
+      return
+    }
+
+    const listing = await out($, cwd, [
+      'gh', 'api', '--paginate', `repos/${repo}/pulls?state=open&per_page=100`,
+      '--jq', '.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref} | @json',
+    ])
+    if (listing === null) {
+      await update($, dataAtom, d => ({ ...(d ?? empty), at, error: 'Could not list pull requests (is gh logged in?).' }))
+      return
+    }
+    const rows = listing.split('\n').filter(Boolean).map(l => JSON.parse(l) as Row)
+    const byHead = new Map(rows.map(r => [r.head, r]))
+    const byBase = new Map<string, Row[]>()
+    for (const r of rows) byBase.set(r.base, [...(byBase.get(r.base) ?? []), r])
+
+    const current = byHead.get(branch)
+    const chain: Row[] = []
+    if (current) {
+      const down: Row[] = [current]
+      while (down.length < 20) {
+        const parent = byHead.get(down[0]!.base)
+        if (!parent || down.includes(parent)) break
+        down.unshift(parent)
+      }
+      const up: Row[] = []
+      const seen = new Set([current.head])
+      const queue = [current.head]
+      while (queue.length > 0 && up.length < 12) {
+        const head = queue.shift()!
+        for (const child of [...(byBase.get(head) ?? [])].sort((a, b) => a.number - b.number)) {
+          if (seen.has(child.head)) continue
+          seen.add(child.head)
+          up.push(child)
+          queue.push(child.head)
+        }
+      }
+      chain.push(...down, ...up)
+    }
+
+    if (chain.length === 0) {
+      await update($, dataAtom, () => ({ ...empty, repo }))
+      return
+    }
+
+    const query = `query{repository(owner:"${owner}",name:"${name}"){${chain
+      .map(r => `p${r.number}:pullRequest(number:${r.number}){${FIELDS}}`)
+      .join(' ')}}}`
+    const raw = await out($, cwd, ['gh', 'api', 'graphql', '-f', `query=${query}`])
+    const repository = raw ? (JSON.parse(raw) as { data: { repository: Record<string, any> } }).data.repository : {}
+
+    // Deployments: builds of the deployments pipeline whose branch is a stack PR's
+    // branch; the environment rides in the build's env. One call for the whole stack.
+    const deploysByBranch = new Map<string, Deploy[]>()
+    if (shared.pipeline && SAFE_NAME.test(shared.pipeline)) {
+      const bkRaw = await out($, cwd, [
+        'bk', 'build', 'list', '--pipeline', shared.pipeline,
+        '--branch', chain.map(r => r.head).join(','), '--limit', '40', '--json',
+      ])
+      const builds = bkRaw ? (JSON.parse(bkRaw) as any[]) : []
+      for (const b of builds) {
+        const env = (b.env?.BUILDKITE_GITHUB_DEPLOYMENT_ENVIRONMENT as string | undefined) ?? 'deploy'
+        const list = deploysByBranch.get(b.branch as string) ?? []
+        if (list.some(d => d.env === env)) continue // newest first: keep the latest per environment
+        list.push({ env, state: b.state as string, number: b.number as number, url: b.web_url as string })
+        deploysByBranch.set(b.branch as string, list)
+      }
+    }
+
+    const stack: StackPr[] = chain.map(row => {
+      const pr = repository[`p${row.number}`] as any
+      const commits = (pr?.commits?.nodes ?? []) as { commit: { messageHeadline: string } }[]
+      const rolled = pr?.head?.nodes?.[0]?.commit?.statusCheckRollup as { state: string; contexts: { nodes: any[] } } | null | undefined
+      const rollup = rolled?.state
+      const contexts = rolled?.contexts?.nodes ?? []
+      const buildCtx = contexts.find(c => c.__typename === 'StatusContext' && /^https:\/\/buildkite\.com\//.test(c.targetUrl ?? ''))
+      const previewCtx = contexts.find(c => c.__typename === 'StatusContext' && /preview/i.test(c.targetUrl ?? ''))
+      const failing: Link[] = contexts
+        .filter(c => c.__typename === 'CheckRun' && ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED'].includes(c.conclusion))
+        .slice(0, 5)
+        .map(c => ({ name: c.name as string, url: (c.detailsUrl as string | null) ?? row.url }))
+      const threads: Thread[] = ((pr?.reviewThreads?.nodes ?? []) as any[])
+        .filter(t => !t.isResolved && !t.isOutdated)
+        .map(t => ({
+          path: t.path as string,
+          line: (t.line as number | null) ?? null,
+          author: t.comments.nodes[0]?.author?.login ?? 'unknown',
+          text: firstLine(t.comments.nodes[0]?.body ?? ''),
+          url: t.comments.nodes[0]?.url ?? row.url,
+        }))
+      const notes: Note[] = ((pr?.comments?.nodes ?? []) as any[]).map(n => ({
+        author: n.author?.login ?? 'unknown',
+        text: firstLine(n.body ?? ''),
+        url: n.url ?? row.url,
+      }))
+      return {
+        number: row.number,
+        title: row.title,
+        url: row.url,
+        branch: row.head,
+        isDraft: row.draft,
+        isCurrent: row.head === branch,
+        ci: rollup === 'SUCCESS' ? 'success' : rollup === 'FAILURE' || rollup === 'ERROR' ? 'failure' : rollup ? 'pending' : 'none',
+        review: (pr?.reviewDecision as string | null) ?? null,
+        additions: pr?.additions ?? 0,
+        deletions: pr?.deletions ?? 0,
+        files: pr?.changedFiles ?? 0,
+        commits: commits.map(c => c.commit.messageHeadline),
+        threads,
+        notes,
+        noteCount: pr?.comments?.totalCount ?? 0,
+        build: buildCtx
+          ? { state: buildCtx.state as string, number: Number(/builds\/(\d+)/.exec(buildCtx.targetUrl)?.[1]) || null, url: buildCtx.targetUrl as string }
+          : null,
+        failing,
+        deploys: deploysByBranch.get(row.head) ?? [],
+        preview: (previewCtx?.targetUrl as string | undefined) ?? null,
+        merge: pr?.mergeStateStatus === 'DIRTY' ? 'conflicts' : pr?.mergeStateStatus === 'BEHIND' ? 'behind base' : null,
+      }
+    })
+
+    await update($, dataAtom, () => ({ ...empty, repo, base: current?.base ?? null, stack }))
+  } catch (error) {
+    await update($, dataAtom, d => ({
+      repo: d?.repo ?? null, cwd: d?.cwd ?? null, branch: d?.branch ?? null, base: d?.base ?? null, stack: d?.stack ?? [],
+      uncommitted: d?.uncommitted ?? 0, costUsd: d?.costUsd ?? null, at,
+      error: `Refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+    }))
+  } finally {
+    shared.isRefreshing = false
+  }
+}
+
+const ciMark = { success: '✓', failure: '✗', pending: '●', none: '–' } as const
+const ciColor = { success: 'success', failure: 'error', pending: 'warning', none: 'inactive' } as const
+const stateMark = (state: string): keyof typeof ciMark =>
+  ['SUCCESS', 'passed'].includes(state) ? 'success'
+    : ['FAILURE', 'ERROR', 'failed', 'canceled', 'timed_out'].includes(state) ? 'failure'
+      : 'pending'
+const reviewText = (r: string | null): string =>
+  r === 'APPROVED' ? 'approved' : r === 'CHANGES_REQUESTED' ? 'changes requested' : r === 'REVIEW_REQUIRED' ? 'review needed' : 'no review'
+
+export const register: Register = (on, options) => {
+  const shared: Shared = {
+    isRefreshing: false,
+    pipeline: typeof options.deploymentsPipeline === 'string' ? options.deploymentsPipeline : '',
+  }
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'session-pane', description: 'Open the session pane: changes, PR stack and PR comments' })
+    void $.ui.open({ id: PANE, title: 'Session' })
+    void refresh($, shared)
+    $.clock.every(120_000, () => void refresh($, shared))
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'session-pane' }, async $ => {
+    const opened = await $.ui.open({ id: PANE, title: 'Session' })
+    void refresh($, shared)
+
+    return { text: opened.isPlaced ? 'Session pane opened.' : 'Session pane is open but there is no room to draw it yet; widen the terminal.' }
+  })
+
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (PR_RELEVANT.test(e.command)) void refresh($, shared)
+
+    return ran
+  })
+
+  on('turn.complete', ($, e, next) => {
+    void refresh($, shared)
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const data = await read($, dataAtom)
+    const { Box, Text, Link, Button } = $.ui.resolve(e)
+
+    if (data === null) {
+      return (
+        <Box>
+          <Text dimColor>Loading…</Text>
+        </Box>
+      )
+    }
+
+    const stack = data.stack
+    const totals = stack.reduce(
+      (t, p) => ({ add: t.add + p.additions, del: t.del + p.deletions, files: t.files + p.files }),
+      { add: 0, del: 0, files: 0 },
+    )
+    const current = stack.find(p => p.isCurrent)
+    const threads = stack.flatMap(p => p.threads.map(t => ({ ...t, pr: p.number })))
+    const notes = stack.flatMap(p => p.notes.map(n => ({ ...n, pr: p.number })))
+    const time = new Date(data.at)
+    const stamp = `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`
+
+    return (
+      <Box flexDirection="column">
+        {data.error ? <Text color="error" wrap="truncate-end">{data.error}</Text> : null}
+
+        <Text weight="bold" wrap="truncate-start">{data.cwd ? data.cwd.replace(/^\/(?:Users|home)\/[^/]+/, '~') : 'unknown directory'}</Text>
+        <Text color="suggestion" wrap="truncate-end">⎇ {data.branch ?? 'no branch'}{data.base ? ` ← ${data.base}` : ''}</Text>
+
+        <Box marginTop={1}>
+          <Text weight="bold">Changes</Text>
+        </Box>
+        {stack.length > 0 ? (
+          <Text wrap="truncate-end">
+            {stack.length} PR{stack.length === 1 ? '' : 's'} · {totals.files} files · <Text color="success">+{totals.add}</Text> <Text color="error">−{totals.del}</Text>
+          </Text>
+        ) : (
+          <Text dimColor>No open PR for this branch.</Text>
+        )}
+        {data.uncommitted > 0 ? <Text color="warning">{data.uncommitted} uncommitted file{data.uncommitted === 1 ? '' : 's'}</Text> : null}
+        {(current?.commits ?? []).map(c => (
+          <Text dimColor wrap="truncate-end">• {c}</Text>
+        ))}
+
+        <Box marginTop={1}>
+          <Text weight="bold">Stack</Text>
+        </Box>
+        {stack.map(p => (
+          <Box flexDirection="column">
+            <Link href={p.url}>
+              <Text wrap="truncate-end">
+                {p.isCurrent ? '▸ ' : '  '}
+                <Text color={ciColor[p.ci]}>{ciMark[p.ci]}</Text> #{p.number} {p.title}
+              </Text>
+            </Link>
+            <Text dimColor wrap="truncate-end">
+              {'    '}{p.isDraft ? 'draft · ' : ''}{reviewText(p.review)} · {p.threads.length} unresolved · +{p.additions} −{p.deletions}{p.merge ? ` · ${p.merge}` : ''}
+            </Text>
+            {p.build || p.preview ? (
+              <Box>
+                <Text>{'    '}</Text>
+                {p.build ? (
+                  <Link href={p.build.url}>
+                    <Text>build <Text color={ciColor[stateMark(p.build.state)]}>{ciMark[stateMark(p.build.state)]}</Text>{p.build.number ? ` #${p.build.number}` : ''}</Text>
+                  </Link>
+                ) : null}
+                {p.preview ? <Text dimColor> · </Text> : null}
+                {p.preview ? (
+                  <Link href={p.preview}>
+                    <Text>preview ↗</Text>
+                  </Link>
+                ) : null}
+              </Box>
+            ) : null}
+            {p.failing.slice(0, 3).map(f => (
+              <Link href={f.url}>
+                <Text color="error" wrap="truncate-end">{'      '}✗ {f.name}</Text>
+              </Link>
+            ))}
+            {p.deploys.length > 0 ? (
+              <Box>
+                <Text>{'    '}</Text>
+                {p.deploys.map(d => (
+                  <Box flexShrink={0}>
+                    <Link href={d.url}>
+                      <Text>{d.env} <Text color={ciColor[stateMark(d.state)]}>{ciMark[stateMark(d.state)]}</Text> #{d.number}</Text>
+                    </Link>
+                    <Text dimColor>  </Text>
+                  </Box>
+                ))}
+              </Box>
+            ) : null}
+          </Box>
+        ))}
+        {stack.length === 0 ? <Text dimColor>Nothing stacked.</Text> : null}
+
+        <Box marginTop={1}>
+          <Text weight="bold">Comments</Text>
+        </Box>
+        {threads.length === 0 && notes.length === 0 ? <Text dimColor>No open comments.</Text> : null}
+        {threads.slice(0, 8).map(t => (
+          <Link href={t.url}>
+            <Text wrap="truncate-end">
+              <Text color="warning">#{t.pr}</Text> <Text dimColor>{t.path.split('/').pop()}{t.line ? `:${t.line}` : ''}</Text> @{t.author}: {t.text}
+            </Text>
+          </Link>
+        ))}
+        {threads.length > 8 ? <Text dimColor>+{threads.length - 8} more unresolved threads</Text> : null}
+        {notes.slice(-4).map(n => (
+          <Link href={n.url}>
+            <Text wrap="truncate-end">
+              <Text color="suggestion">#{n.pr}</Text> @{n.author}: {n.text}
+            </Text>
+          </Link>
+        ))}
+
+        <Box marginTop={1}>
+          <Text weight="bold">Session</Text>
+        </Box>
+        <Text dimColor>{data.costUsd === null ? 'cost n/a' : `cost $${data.costUsd.toFixed(2)}`} · updated {stamp}</Text>
+        <Button key="refresh" label="Refresh" onPress={() => void refresh($, shared)} />
+      </Box>
+    )
+  })
+}

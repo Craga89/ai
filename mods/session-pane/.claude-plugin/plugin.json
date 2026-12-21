@@ -1,0 +1,15 @@
+{
+  "name": "session-pane",
+  "version": "0.2.0",
+  "description": "A pane beside the chat: what changed in this session, every open PR in the current branch's stack with CI, builds, deployments and review state, and the PR comments to deal with.",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "deploymentsPipeline": {
+      "type": "string",
+      "title": "Buildkite deployments pipeline",
+      "description": "Slug of the Buildkite pipeline whose builds are deployments (branch = the PR's branch). Leave empty to hide deployments.",
+      "default": ""
+    }
+  }
+}

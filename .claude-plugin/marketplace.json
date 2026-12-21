@@ -1,12 +1,19 @@
 {
   "name": "craga89-ai",
   "description": "Personal Claude Code skills and mods.",
-  "owner": { "name": "Craig Thompson" },
+  "owner": {
+    "name": "Craig Thompson"
+  },
   "plugins": [
     {
       "name": "status-band",
       "source": "./mods/status-band",
       "description": "A status row under the prompt showing model, context, effort, worktree, 5h/7d/extra usage and the current branch's PR."
+    },
+    {
+      "name": "session-pane",
+      "source": "./mods/session-pane",
+      "description": "A pane beside the chat: what changed this session, every open PR in the branch's stack with CI, builds, deployments and review state, and the PR comments to deal with."
     }
   ]
 }
