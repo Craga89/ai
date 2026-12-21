@@ -36,7 +36,11 @@ hs.urlevent.bind("warp-split", function(_, params)
   hs.timer.doAfter(0.8, function()
     local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
     hs.eventtap.keyStrokes("cd " .. quoted)
-    hs.eventtap.keyStroke({}, "return", 0)
+    -- Let Warp's input editor take the typed text before pressing Return; a Return posted in the
+    -- same instant, with no pause between key down and key up, can be dropped.
+    hs.timer.doAfter(0.3, function()
+      hs.eventtap.keyStroke({}, "return", 50000)
+    end)
   end)
 end)
 
