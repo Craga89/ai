@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Engine, Register } from 'claude-code'
+import type { Engine, Register, SessionMessage } from 'claude-code'
 
 import type { Cron, Data, Deploy, Issue, Link, Note, StackPr, Task, Thread, Work } from '../types'
 
@@ -19,8 +19,9 @@ const summaryAtom = atom({ plugin: 'session-pane', key: 'summary' } as const, { 
 const DAY_MS = 24 * 60 * 60 * 1000
 const SUMMARY_SYSTEM =
   "You write the short status summary at the top of a developer's coding-session sidebar. " +
-  'Plain English, no markdown, no bullet points, no headings: two or three short sentences, about 60 words at most. ' +
-  'Say what changed in this session, then where the pull requests stand if that matters. ' +
+  'You are given the whole session: every request the developer made, the outcomes the assistant reported, the files edited, notable commands, and the current git and pull request state. ' +
+  'Plain English, no markdown, no bullet points, no headings: three to five short sentences, about 100 words at most. ' +
+  'Say what the session set out to do and what changed or was decided across all of it, not just the latest step, then where things stand and anything left open. ' +
   'Use only the facts you are given; never invent files, causes or results.'
 
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
@@ -79,8 +80,62 @@ const firstLine = (text: string): string =>
       .find(Boolean) ?? ''
   ).slice(0, 160)
 
-// What changed in this session, written by Claude: commits since the session began, the
-// uncommitted diff and the stack's state go in as facts, a few sentences come out. It is
+const NOISE = /<(system-reminder|task-notification|local-command-[a-z]+|command-[a-z]+)\b[\s\S]*?<\/\1>/g
+const NOTABLE = /\b(git\s+(commit|push|merge|rebase|revert)|gh\s+(pr|issue|stack|release)|bk\s+(build|job)|terraform\s+(apply|destroy)|docker\s+(build|push)|pnpm\s+(publish|i\b|install))/
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+
+// A bounded digest of the whole conversation for the summary: all of the developer's requests
+// (the first few and the latest when there are very many), the outcomes the assistant reported,
+// the files it edited and the commands that changed something. A long session is sampled, not
+// sent whole, so the call stays small however long the conversation is.
+function digest(messages: readonly SessionMessage[]): { text: string; requests: number } {
+  const asks: string[] = []
+  const outcomes: string[] = []
+  const files = new Set<string>()
+  const commands: string[] = []
+  let lastReply = ''
+  let toolCalls = 0
+
+  for (const m of messages) {
+    if (m.role === 'user') {
+      const ask = m.text.replace(NOISE, '').replace(/\s+/g, ' ').trim()
+      if (ask) asks.push(clip(ask, 300))
+      continue
+    }
+    if (m.text.trim()) lastReply = m.text
+    for (const line of m.text.split('\n')) {
+      if (/^result:/i.test(line.trim())) outcomes.push(clip(line.trim(), 260))
+    }
+    for (const t of m.toolUses) {
+      toolCalls += 1
+      const input = t.input as Record<string, unknown>
+      if (EDIT_TOOLS.has(t.tool) && typeof input.file_path === 'string') {
+        files.add(input.file_path.replace(/^\/(?:Users|home)\/[^/]+/, '~'))
+      }
+      if (t.tool === 'Bash' && typeof input.command === 'string' && NOTABLE.test(input.command)) {
+        commands.push(clip((input.command.split('\n')[0] ?? '').trim(), 140))
+      }
+    }
+  }
+
+  const requests = asks.length > 65 ? [...asks.slice(0, 5), `(… ${asks.length - 65} more requests omitted …)`, ...asks.slice(-60)] : asks
+  const reported = outcomes.length > 0 ? outcomes.slice(-40) : lastReply ? [clip(lastReply.replace(/\s+/g, ' ').trim(), 600)] : []
+  const text = [
+    `The developer's requests, in order:\n${requests.map(r => `- ${r}`).join('\n') || '(none)'}`,
+    `Outcomes the assistant reported:\n${reported.map(r => `- ${r}`).join('\n') || '(none)'}`,
+    `Files edited (${files.size}):\n${[...files].slice(0, 50).join('\n') || '(none)'}`,
+    `Commands that changed something:\n${commands.slice(-25).map(c => `- ${c}`).join('\n') || '(none)'}`,
+    `${toolCalls} tool calls in the session.`,
+  ]
+    .join('\n\n')
+    .slice(0, 30000)
+
+  return { text, requests: asks.length }
+}
+
+// What changed in this session, written by Claude: a digest of the whole conversation, the commits
+// since the session began, the uncommitted diff and the stack's state go in as facts, a few
+// sentences come out. It is
 // generated automatically at most once a day (the summary is kept with its timestamp) and
 // again whenever the Regenerate button asks.
 async function summarise($: Engine, shared: Shared, isForced: boolean): Promise<void> {
@@ -98,7 +153,8 @@ async function summarise($: Engine, shared: Shared, isForced: boolean): Promise<
     const since = new Date((await $.session.usage()).startedAt).toISOString()
     const commits = ((await out($, cwd, ['git', 'log', `--since=${since}`, '--format=%h %s', '-n', '30'])) ?? '').trim()
     const diffStat = ((await out($, cwd, ['git', 'diff', '--stat', 'HEAD'])) ?? '').trim()
-    if (!commits && data.uncommitted === 0) {
+    const conversation = digest(await $.session.messages())
+    if (conversation.requests === 0 && !commits && data.uncommitted === 0) {
       await update($, summaryAtom, () => ({ text: 'Nothing has changed in this session yet.', at: 0, isBusy: false, error: null }))
       return
     }
@@ -107,15 +163,16 @@ async function summarise($: Engine, shared: Shared, isForced: boolean): Promise<
       .map(p => `#${p.number} ${p.title} (${p.isDraft ? 'draft, ' : ''}CI ${p.ci}, ${p.approvals} approvals, ${p.threads.length} unresolved threads, +${p.additions} -${p.deletions}${p.isCurrent ? ', current' : ''})`)
       .join('\n')
     const facts = [
+      conversation.text,
       `Branch: ${data.branch ?? 'unknown'}${data.base ? ` (based on ${data.base})` : ''}`,
       `Commits made since the session started:\n${commits || '(none)'}`,
       `Uncommitted changes (${data.uncommitted} files):\n${diffStat || '(none)'}`,
       `Open pull requests in the stack:\n${stackFacts || '(none)'}`,
     ]
       .join('\n\n')
-      .slice(0, 8000)
+      .slice(0, 36000)
 
-    const reply = await $.model.complete({ model: 'haiku', system: SUMMARY_SYSTEM, prompt: facts, maxTokens: 300, effort: 'low' })
+    const reply = await $.model.complete({ model: 'haiku', system: SUMMARY_SYSTEM, prompt: facts, maxTokens: 500, effort: 'low' })
     await update($, summaryAtom, () =>
       reply.isAnswered
         ? { text: reply.text.trim(), at: now, isBusy: false, error: null }
