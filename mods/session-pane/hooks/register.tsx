@@ -1,11 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { Engine, Register } from 'claude-code'
 
-import type { Data, Deploy, Issue, Link, Note, StackPr, Thread } from '../types'
+import type { Cron, Data, Deploy, Issue, Link, Note, StackPr, Task, Thread, Work } from '../types'
 
 const PANE = 'session'
 const dataAtom = atom({ plugin: 'session-pane', key: 'data' } as const, null, {
   shape: 'data-4',
+})
+
+const workAtom = atom({ plugin: 'session-pane', key: 'work' } as const, { tasks: [], crons: [], at: 0 }, {
+  shape: 'work-1',
 })
 
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
@@ -41,6 +45,8 @@ const firstLine = (text: string): string => (text.split('\n').find(l => l.trim()
 const FIELDS =
   'reviewDecision isDraft additions deletions changedFiles mergeStateStatus ' +
   'closingIssuesReferences(first:5){nodes{number title url state}} ' +
+  'isInMergeQueue mergeQueueEntry{position state} autoMergeRequest{mergeMethod} ' +
+  'latestOpinionatedReviews(first:20){nodes{state}} ' +
   'commits(last:8){nodes{commit{messageHeadline}}} ' +
   'head:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} ' +
   'reviewThreads(first:50){nodes{isResolved isOutdated path line comments(first:1){nodes{author{login} body url}}}} ' +
@@ -129,7 +135,13 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
         const env = (b.env?.BUILDKITE_GITHUB_DEPLOYMENT_ENVIRONMENT as string | undefined) ?? 'deploy'
         const list = deploysByBranch.get(b.branch as string) ?? []
         if (list.some(d => d.env === env)) continue // newest first: keep the latest per environment
-        list.push({ env, state: b.state as string, number: b.number as number, url: b.web_url as string })
+        list.push({
+          env,
+          state: b.state as string,
+          number: b.number as number,
+          url: b.web_url as string,
+          envUrl: (b.meta_data?.deployment_environment_url as string | undefined) ?? null,
+        })
         deploysByBranch.set(b.branch as string, list)
       }
     }
@@ -182,6 +194,12 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
         failing,
         deploys: deploysByBranch.get(row.head) ?? [],
         preview: (previewCtx?.targetUrl as string | undefined) ?? null,
+        approvals: ((pr?.latestOpinionatedReviews?.nodes ?? []) as { state: string }[]).filter(r => r.state === 'APPROVED').length,
+        queue: pr?.mergeQueueEntry
+          ? `queued #${pr.mergeQueueEntry.position} (${String(pr.mergeQueueEntry.state).toLowerCase().replace(/_/g, ' ')})`
+          : pr?.autoMergeRequest
+            ? `auto-merge on (${String(pr.autoMergeRequest.mergeMethod).toLowerCase()})`
+            : null,
         issues: ((pr?.closingIssuesReferences?.nodes ?? []) as Issue[]).map(i => ({ number: i.number, title: i.title, url: i.url, state: i.state })),
         merge: pr?.mergeStateStatus === 'DIRTY' ? 'conflicts' : pr?.mergeStateStatus === 'BEHIND' ? 'behind base' : null,
       }
@@ -243,8 +261,39 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // Background work and schedules are known from the events that carry them: Stop and
+  // SubagentStop list what is still in flight and what will wake the session; a
+  // SubagentStart adds the agent at once so it shows while it runs.
+  on('classic.Stop', async ($, e, next) => {
+    const at = await $.clock.now()
+    await update($, workAtom, () => ({ tasks: (e.background_tasks ?? []) as Task[], crons: (e.session_crons ?? []) as Cron[], at }))
+
+    return next(e)
+  })
+
+  on('classic.SubagentStart', async ($, e, next) => {
+    await update($, workAtom, w => ({
+      ...w,
+      tasks: w.tasks.some(t => t.id === e.agent_id) ? w.tasks : [...w.tasks, { id: e.agent_id, type: 'subagent', status: 'running', description: e.agent_type }],
+    }))
+
+    return next(e)
+  })
+
+  on('classic.SubagentStop', async ($, e, next) => {
+    const at = await $.clock.now()
+    await update($, workAtom, w => ({
+      tasks: (e.background_tasks as Task[] | undefined) ?? w.tasks.filter(t => t.id !== e.agent_id),
+      crons: (e.session_crons as Cron[] | undefined) ?? w.crons,
+      at,
+    }))
+
+    return next(e)
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     const data = await read($, dataAtom)
+    const work = await read($, workAtom)
     const { Box, Text, Link, Button } = $.ui.resolve(e)
 
     if (data === null) {
@@ -301,7 +350,7 @@ export const register: Register = (on, options) => {
               </Text>
             </Link>
             <Text dimColor wrap="truncate-end">
-              {'    '}{p.isDraft ? 'draft · ' : ''}{reviewText(p.review)} · {p.threads.length} unresolved · +{p.additions} −{p.deletions}{p.merge ? ` · ${p.merge}` : ''}
+              {'    '}{p.isDraft ? 'draft · ' : ''}{reviewText(p.review)}{p.approvals > 0 ? ` (${p.approvals} approved)` : ''}{p.queue ? ` · ${p.queue}` : ''} · {p.threads.length} unresolved · +{p.additions} −{p.deletions}{p.merge ? ` · ${p.merge}` : ''}
             </Text>
             {p.build || p.preview ? (
               <Box>
@@ -332,6 +381,11 @@ export const register: Register = (on, options) => {
                     <Link href={d.url}>
                       <Text>{d.env} <Text color={ciColor[stateMark(d.state)]}>{ciMark[stateMark(d.state)]}</Text> #{d.number}</Text>
                     </Link>
+                    {d.envUrl ? (
+                      <Link href={d.envUrl}>
+                        <Text> ↗</Text>
+                      </Link>
+                    ) : null}
                     <Text dimColor>  </Text>
                   </Box>
                 ))}
@@ -374,9 +428,29 @@ export const register: Register = (on, options) => {
         ))}
 
         <Box marginTop={1}>
+          <Text weight="bold">Background</Text>
+        </Box>
+        {work.tasks.length === 0 ? <Text dimColor>Nothing running.</Text> : null}
+        {work.tasks.map(t => (
+          <Text wrap="truncate-end">
+            <Text color="warning">{t.type === 'shell' ? '$' : '⟳'}</Text> {t.type}: {firstLine(t.description)}
+          </Text>
+        ))}
+
+        <Box marginTop={1}>
+          <Text weight="bold">Schedules</Text>
+        </Box>
+        {work.crons.length === 0 ? <Text dimColor>None scheduled.</Text> : null}
+        {work.crons.map(c => (
+          <Text wrap="truncate-end">
+            <Text color="suggestion">{c.recurring ? '↻' : '→'}</Text> <Text dimColor>{c.schedule}</Text> {firstLine(c.prompt)}
+          </Text>
+        ))}
+
+        <Box marginTop={1}>
           <Text weight="bold">Session</Text>
         </Box>
-        <Text dimColor>{data.costUsd === null ? 'cost n/a' : `cost $${data.costUsd.toFixed(2)}`} · updated {stamp}</Text>
+        <Text dimColor>{data.costUsd === null ? 'cost n/a' : `cost $${data.costUsd.toFixed(2)}`} · updated {stamp}{work.at ? ' · background as of last turn' : ''}</Text>
         <Button key="refresh" label="Refresh" onPress={() => void refresh($, shared)} />
       </Box>
     )
