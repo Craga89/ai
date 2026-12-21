@@ -1,6 +1,6 @@
 {
   "name": "status-band",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A status row under the prompt showing model, context, effort, worktree, 5h/7d/extra usage and the current branch's PR.",
   "license": "MIT",
   "types": "./types/index.d.ts"

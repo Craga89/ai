@@ -4,7 +4,7 @@ import type { Engine, Register } from 'claude-code'
 import type { Extra, Limit, Pr, Snap } from '../types'
 
 const snapAtom = atom({ plugin: 'status-band', key: 'snap' } as const, null, {
-  shape: 'snap-1',
+  shape: 'snap-2',
 })
 
 const PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
@@ -17,6 +17,9 @@ interface Shared {
   extraAt: number
   prUrl: string | null
 }
+
+// Warp's URI scheme: opens a new tab at a folder (warp://action/new_tab?path=<folder>).
+const warpUrl = (folder: string): string => `warp://action/new_tab?path=${encodeURIComponent(folder).replace(/%2F/g, '/')}`
 
 const compact = (n: number): string =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}m` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
@@ -115,6 +118,7 @@ async function refresh($: Engine, shared: Shared): Promise<void> {
       percent: Math.round(usage.context.percent ?? 0),
       effort: typeof effortSetting === 'string' ? effortSetting : 'medium',
       worktree,
+      cwd,
       limits,
       extra: shared.extra,
       pr,
@@ -194,7 +198,9 @@ export const register: Register = on => {
         {snap.worktree ? (
           <Box flexShrink={0}>
             <Text dimColor> | </Text>
-            <Text color="suggestion">wt: {snap.worktree}</Text>
+            <Link href={warpUrl(snap.cwd)}>
+              <Text color="suggestion">wt: {snap.worktree}</Text>
+            </Link>
           </Box>
         ) : null}
         {window5 ? (
