@@ -171,10 +171,14 @@ export const register: Register = on => {
 
     // Every segment is a non-shrinking Box holding its own leading separator, so
     // a narrow terminal clips the row at its right edge instead of breaking a
-    // segment across lines ("1.0" / "m"). Only the engine's hint text, last,
+    // segment across lines ("1.0" / "m"). Only the engine's hint text, below,
     // gives way: it truncates with an ellipsis.
+    //
+    // The band is the first row and the engine's own hint text (agents, shells,
+    // `esc to interrupt`) sits on a second row beneath it.
     return (
-      <Box overflow="hidden">
+      <Box flexDirection="column">
+        <Box overflow="hidden">
         <Box flexShrink={0}>
           <Text color="claude">{friendly(snap.model)}</Text>
           <Text dimColor> | </Text>
@@ -219,12 +223,8 @@ export const register: Register = on => {
             </Link>
           </Box>
         ) : null}
-        {hint ? (
-          <Box flexShrink={1}>
-            <Text dimColor> | </Text>
-            <Text dimColor wrap="truncate-end">{hint}</Text>
-          </Box>
-        ) : null}
+        </Box>
+        {hint ? <Text dimColor wrap="truncate-end">{hint}</Text> : null}
       </Box>
     )
   })
