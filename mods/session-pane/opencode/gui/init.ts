@@ -27,6 +27,7 @@ export default plugin.defineWindow(ctx => {
   const Server = ctx.GetService('Server')
   const Sessions = ctx.GetService('Sessions')
   const Store = ctx.GetService('Store')
+  const Terminal = ctx.GetService('Terminal')
   const Toast = ctx.GetService('Toast')
 
   const showMerged = Store.Value('show-merged', true)
@@ -91,10 +92,11 @@ export default plugin.defineWindow(ctx => {
     task.spawn(() => loadJobs(sessionId))
   }
 
-  async function openWarp(sessionId: string): Promise<void> {
-    const { output, error } = await rpc<{ message: string }>(sessionId, 'warp')
-    if (output) Toast.Info(output.message)
-    else Toast.Error('Could not open Warp', error)
+  // The app's own terminal for the session: the one it has, or a new one in the session's folder.
+  async function openTerminal(sessionId: string): Promise<void> {
+    const { id } = await Terminal.OpenAsync(sessionId)
+    if (id) Terminal.Select(sessionId, id, true)
+    else Toast.Error('Could not open a terminal for this session')
   }
 
   Server.OnEvent<{ sessionID: string }>('rpc.session-pane.updated', { server: '*' }).Connect(event => {
@@ -197,13 +199,13 @@ export default plugin.defineWindow(ctx => {
         ui.row({ w: 'full', px: 6, gap: 6, align: 'center' }, [
           ui.icon('branch', { size: 14, color: 'text-weak' }),
           ui.text(data ? `${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}` : '…', { size: 12, color: 'text-interactive', truncate: true, grow: 1, shrink: true }),
-          snapshot?.warp && Server.IsLocal()
+          Terminal.Available()
             ? ui.button({
-                key: 'warp',
-                text: snapshot.warp === 'split' ? 'Split in Warp' : 'Open in Warp',
+                key: 'terminal',
+                text: 'Open in Terminal',
                 size: 'small',
                 variant: 'ghost',
-                onPress: view.Handler(() => openWarp(sessionId)),
+                onPress: view.Handler(() => openTerminal(sessionId)),
               })
             : null,
         ]),
@@ -275,7 +277,7 @@ export default plugin.defineWindow(ctx => {
       const session = Sessions.Get(props.sessionId)
       const state = entry(props.sessionId)
       if (!state.snapshot && !state.error && !state.isLoading) task.defer(() => load(props.sessionId))
-      const version = [props.sessionId, changed.Version(), showMerged.Version(), session?.cost ?? '', props.directory].join(':')
+      const version = [props.sessionId, changed.Version(), showMerged.Version(), session?.cost ?? '', props.directory, Terminal.Available()].join(':')
       return view.Memo('session-pane', version, () => draw(view, props.sessionId, props.directory, session?.cost))
     },
   })
