@@ -3,7 +3,8 @@
 The [status-band](../README.md) for [OpenCode](https://opencode.ai) 2.7 or later: one row along the bottom of the desktop window, or above the prompt in the terminal.
 
 - model, tokens in the context window and percentage
-- reasoning effort, when one is chosen, and the git worktree's name
+- reasoning effort, when one is chosen
+- the git worktree's name. In the desktop app, click it to open the app's own terminal in the session's folder
 - 5-hour and 7-day Claude plan usage with reset times, and a note while you are on extra usage
 - the pull request for the current branch, coloured by state. Click it, or run `/open-pr`, to open it in your browser
 
@@ -19,7 +20,7 @@ The pull request needs [`gh`](https://cli.github.com), logged in, on the machine
 }
 ```
 
-One entry loads every part. The desktop app asks you to approve the plugin the first time, and again whenever its files change. It asks for one capability, `server-rpc`, to read from the plugin's own server part.
+One entry loads every part. The desktop app asks you to approve the plugin the first time, and again whenever its files change. It asks for two capabilities: `server-rpc`, to read from the plugin's own server part, and `terminal`, to open one from the worktree's name.
 
 ## Plan usage
 

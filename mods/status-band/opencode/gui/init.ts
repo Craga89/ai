@@ -24,6 +24,7 @@ export default plugin.defineWindow(ctx => {
   const Links = ctx.GetService('Links')
   const Server = ctx.GetService('Server')
   const Sessions = ctx.GetService('Sessions')
+  const Terminal = ctx.GetService('Terminal')
   const Toast = ctx.GetService('Toast')
 
   const changed = ctx.CreateSignal()
@@ -61,8 +62,21 @@ export default plugin.defineWindow(ctx => {
     }
   })
 
-  function drawSegment(view: View, segment: Segment): UiNode {
-    const { href } = segment
+  // The app's own terminal for the session: the one it has, or a new one in the session's folder.
+  async function openTerminal(sessionId: string): Promise<void> {
+    const { id } = await Terminal.OpenAsync(sessionId)
+    if (id) Terminal.Select(sessionId, id, true)
+    else Toast.Error('Could not open a terminal for this session')
+  }
+
+  function pressOf(view: View, { id, href }: Segment, sessionId: string): Pick<UiBoxProps, 'role' | 'help' | 'onPress'> | null {
+    if (href) return { role: 'link', onPress: view.Handler(() => void Links.Open({ href })) }
+    if (id !== 'worktree' || !Terminal.Available()) return null
+    return { role: 'button', help: 'Open in Terminal', onPress: view.Handler(() => openTerminal(sessionId)) }
+  }
+
+  function drawSegment(view: View, segment: Segment, sessionId: string): UiNode {
+    const press = pressOf(view, segment, sessionId)
     const text = ui.rich(
       segment.spans.map(s => ({ text: s.text, color: colorOf(view, s.tone) })),
       { size: 13, tabular: true },
@@ -74,17 +88,7 @@ export default plugin.defineWindow(ctx => {
         px: 8,
         align: 'center',
         shrink: false,
-        ...(href
-          ? {
-              hover: 'surface-hover' as const,
-              cursor: 'pointer' as const,
-              role: 'link' as const,
-              label: segment.spans.map(s => s.text).join(''),
-              onPress: view.Handler(() => {
-                Links.Open({ href })
-              }),
-            }
-          : {}),
+        ...(press ? { ...press, hover: 'surface-hover', cursor: 'pointer', label: segment.spans.map(s => s.text).join('') } : {}),
       },
       [text],
     )
@@ -100,11 +104,11 @@ export default plugin.defineWindow(ctx => {
       const status = state?.status
       if (!status) return null
       // The minute is part of the version so that a usage window disappears once it has reset.
-      const version = [sessionId, changed.Version(), Math.floor(Date.now() / 60_000)].join(':')
+      const version = [sessionId, changed.Version(), Math.floor(Date.now() / 60_000), Terminal.Available()].join(':')
       return view.Memo('band', version, () =>
         ui.row(
           { w: 'full', h: 28, px: 6, align: 'center', clip: true, shrink: false },
-          segments(status, Date.now()).map(segment => drawSegment(view, segment)),
+          segments(status, Date.now()).map(segment => drawSegment(view, segment, sessionId)),
         ),
       )
     },
