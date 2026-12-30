@@ -1,6 +1,6 @@
 # ai
 
-Personal [Claude Code](https://claude.com/claude-code) skills and mods, shared in case they're useful to others.
+Personal [Claude Code](https://claude.com/claude-code) skills and mods, one of them also for [OpenCode](https://opencode.ai), shared in case they're useful to others.
 
 ## Skills
 
@@ -13,7 +13,7 @@ Personal [Claude Code](https://claude.com/claude-code) skills and mods, shared i
 | Mod | What it does |
 |---|---|
 | [`status-band`](mods/status-band/README.md) | A status row under the prompt: model, context, effort, worktree, 5h/7d/extra usage and the current branch's PR (clickable). Install with `/plugin install status-band --marketplace Craga89/ai`. |
-| [`session-pane`](mods/session-pane/README.md) | A pane beside the chat: working directory and branch, every open PR in the current branch's stack with CI, Buildkite build and deployment links, review state and unresolved comments. Install with `/plugin install session-pane --marketplace Craga89/ai`. |
+| [`session-pane`](mods/session-pane/README.md) | A pane beside the chat: working directory and branch, every open PR in the current branch's stack with CI, Buildkite build and deployment links, review state and unresolved comments. Install with `/plugin install session-pane --marketplace Craga89/ai`. Also available [for OpenCode](mods/session-pane/opencode/README.md), desktop and terminal. |
 
 ## Installing a skill
 

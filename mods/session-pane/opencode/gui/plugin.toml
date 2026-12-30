@@ -1,0 +1,12 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "session-pane"
+name = "Session pane"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Branch, PR stack, CI, deployments, issues, comments and background work for the session"
+# Reads and buttons go through this package's own server part, so no process or network access is needed here.
+capabilities = ["server-rpc"]
+
+[[stores]]
+name = "show-merged"
