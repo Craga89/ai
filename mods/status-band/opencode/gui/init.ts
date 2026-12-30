@@ -1,7 +1,7 @@
 import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
 
-import { segments } from './band'
+import { RETRY_SECONDS, segments } from './band'
 import type { Segment, Status, Tone } from './band'
 
 const POLL_SECONDS = 60
@@ -49,6 +49,16 @@ export default plugin.defineWindow(ctx => {
       changed.Fire()
     } while (state.isOutdated)
     state.isLoading = false
+  }
+
+  async function loadFirst(sessionId: string): Promise<void> {
+    if (loaded.has(sessionId)) return // the window can draw twice before this runs
+    await load(sessionId)
+    for (const seconds of RETRY_SECONDS) {
+      if (loaded.get(sessionId)?.status) return
+      await task.wait(seconds)
+      await load(sessionId)
+    }
   }
 
   Server.OnEvent<{ sessionID: string }>('rpc.status-band.updated', { server: '*' }).Connect(event => {
@@ -100,7 +110,7 @@ export default plugin.defineWindow(ctx => {
     render: (view, { sessionId }) => {
       if (!sessionId) return null
       const state = loaded.get(sessionId)
-      if (!state) task.defer(() => load(sessionId))
+      if (!state) task.defer(() => loadFirst(sessionId))
       const status = state?.status
       if (!status) return null
       // The minute is part of the version so that a usage window disappears once it has reset.
