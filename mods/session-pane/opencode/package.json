@@ -1,0 +1,37 @@
+{
+  "name": "opencode-session-pane",
+  "version": "0.1.0",
+  "description": "What is going on in the current session: branch, PR stack, CI, deployments, issues, comments, background work and a summary",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts",
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": [
+    "src",
+    "gui"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p . && tsc -p gui",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.7.0"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": "^1.9.0"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.7.0",
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19",
+    "@types/node": "26.6.12",
+    "solid-js": "1.9.16",
+    "typescript": "7.1.2"
+  }
+}

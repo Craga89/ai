@@ -11,6 +11,8 @@ A Claude Code mod that opens a pane beside the chat with what is going on in the
 - **Background**: subagents, shells and monitors still running, and **Schedules**: crons and wakeups that will wake the session (as of the end of the last turn; a subagent shows as soon as it starts). They depend on the `Stop` and `SubagentStop` events reaching the mod; if something above it in the hook chain does not deliver them, both sections say "Not reported yet"
 - **Session**: cost so far and a Refresh button
 
+Using OpenCode? See [session-pane for OpenCode](opencode/README.md).
+
 It refreshes at session start, after each turn, after `gh` / `git` commands and every two minutes. `/session-pane` opens it. The terminal docks it beside the transcript in fullscreen from 110 columns and otherwise draws it above the prompt; unasked, it waits until the terminal is 144 columns wide.
 
 ## Requirements
