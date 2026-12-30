@@ -7,6 +7,11 @@ import type { Job, Line, Section, Snapshot, Tone } from './model'
 const PANEL = 'main'
 const POLL_SECONDS = 120
 
+// Font sizes in points; the chat beside the pane is drawn at about TEXT.
+const TEXT = 14
+const TITLE = 15
+const SMALL = 13
+
 const COLOR: Record<Exclude<Tone, 'merged'>, Color> = {
   strong: 'text-strong',
   base: 'text-base',
@@ -124,7 +129,7 @@ export default plugin.defineWindow(ctx => {
       ...(s.href ? { href: s.href } : {}),
     }))
     const text = ui.rich(spans, {
-      size: 12,
+      size: TEXT,
       grow: 1,
       shrink: true,
       ...(line.wrap ? { wrap: true } : { truncate: true }),
@@ -140,7 +145,7 @@ export default plugin.defineWindow(ctx => {
         pr: 6,
         py: 2,
         radius: 4,
-        pl: line.depth ? 38 : line.marked === undefined ? 6 : 4,
+        pl: line.depth ? 42 : line.marked === undefined ? 6 : 4,
         mt: line.gap ? 6 : 0,
         ...(href
           ? {
@@ -155,7 +160,7 @@ export default plugin.defineWindow(ctx => {
           : {}),
       },
       [
-        line.marked === undefined ? null : ui.box({ w: 18, shrink: false }, [line.marked ? ui.icon('chevron-right', { size: 14, color: 'text-interactive' }) : null]),
+        line.marked === undefined ? null : ui.box({ w: 20, shrink: false }, [line.marked ? ui.icon('chevron-right', { size: 16, color: 'text-interactive' }) : null]),
         text,
       ],
     )
@@ -163,8 +168,8 @@ export default plugin.defineWindow(ctx => {
 
   const heading = (title: string, count: number | undefined, trailing: (UiNode | null)[] = []): UiNode =>
     ui.row({ w: 'full', px: 6, gap: 6, align: 'center', minH: 24 }, [
-      ui.text(title, { size: 13, weight: 'semibold', color: 'text-strong' }),
-      count === undefined ? null : ui.text(count, { size: 12, color: 'text-weak', tabular: true }),
+      ui.text(title, { size: TITLE, weight: 'semibold', color: 'text-strong' }),
+      count === undefined ? null : ui.text(count, { size: TEXT, color: 'text-weak', tabular: true }),
       ui.spacer(),
       ...trailing,
     ])
@@ -176,7 +181,7 @@ export default plugin.defineWindow(ctx => {
         ? ui.button({
             key: 'merged',
             text: `${showMerged.Get() ? 'Hide' : 'Show'} merged · ${merged}`,
-            size: 'small',
+            size: 'normal',
             variant: 'ghost',
             onPress: view.Handler(() => showMerged.Set(!showMerged.Get())),
           })
@@ -189,21 +194,21 @@ export default plugin.defineWindow(ctx => {
 
   function draw(view: View, sessionId: string, directory: string, cost: number | undefined): UiNode {
     const { snapshot, jobs, error } = entry(sessionId)
-    const problem = (text: string): UiNode => ui.text(text, { size: 12, px: 6, color: 'status-danger', wrap: true })
+    const problem = (text: string): UiNode => ui.text(text, { size: TEXT, px: 6, color: 'status-danger', wrap: true })
     const data = snapshot?.data
     const summary = snapshot?.summary
 
     return ui.col({ w: 'full', h: 'full', scrollY: true, pad: 10, gap: 14, fill: 'bg-base' }, [
       ui.col({ w: 'full', gap: 2 }, [
-        ui.text(shortPath(data?.cwd ?? directory), { size: 13, px: 6, weight: 'semibold', color: 'text-strong', truncate: true, help: data?.cwd ?? directory }),
+        ui.text(shortPath(data?.cwd ?? directory), { size: TITLE, px: 6, weight: 'semibold', color: 'text-strong', truncate: true, help: data?.cwd ?? directory }),
         ui.row({ w: 'full', px: 6, gap: 6, align: 'center' }, [
-          ui.icon('branch', { size: 14, color: 'text-weak' }),
-          ui.text(data ? `${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}` : '…', { size: 12, color: 'text-interactive', truncate: true, grow: 1, shrink: true }),
+          ui.icon('branch', { size: 16, color: 'text-weak' }),
+          ui.text(data ? `${data.branch ?? 'no branch'}${data.base ? ` ← ${data.base}` : ''}` : '…', { size: TEXT, color: 'text-interactive', truncate: true, grow: 1, shrink: true }),
           Terminal.Available()
             ? ui.button({
                 key: 'terminal',
                 text: 'Open in Terminal',
-                size: 'small',
+                size: 'normal',
                 variant: 'ghost',
                 onPress: view.Handler(() => openTerminal(sessionId)),
               })
@@ -215,20 +220,20 @@ export default plugin.defineWindow(ctx => {
       snapshot && summary
         ? ui.col({ key: 'summary', w: 'full', gap: 2 }, [
             heading('Summary', undefined, [
-              summary.at > 0 ? ui.text(stamp(summary.at), { size: 11, color: 'text-weak' }) : null,
+              summary.at > 0 ? ui.text(stamp(summary.at), { size: SMALL, color: 'text-weak' }) : null,
               ui.button({
                 key: 'regenerate',
                 text: 'Regenerate',
-                size: 'small',
+                size: 'normal',
                 variant: 'ghost',
                 loading: summary.isBusy,
                 onPress: view.Handler(() => call(sessionId, 'summarise')),
               }),
             ]),
             ui.text(summary.text ?? (summary.isBusy ? 'Writing summary…' : 'No summary yet.'), {
-              size: 12,
+              size: TEXT,
               px: 6,
-              lineHeight: 18,
+              lineHeight: 21,
               color: summary.text ? 'text-base' : 'text-weak',
               wrap: true,
               selectable: true,
@@ -243,17 +248,17 @@ export default plugin.defineWindow(ctx => {
               ui.button({
                 key: 'refresh',
                 text: 'Refresh',
-                size: 'small',
+                size: 'normal',
                 variant: 'ghost',
                 loading: snapshot.isRefreshing,
                 onPress: view.Handler(() => call(sessionId, 'refresh')),
               }),
             ]),
-            ui.text(footer(snapshot, cost), { size: 12, px: 6, color: 'text-weak' }),
+            ui.text(footer(snapshot, cost), { size: TEXT, px: 6, color: 'text-weak' }),
           ])
         : error
           ? null
-          : ui.text('Loading…', { size: 12, px: 6, color: 'text-weak' }),
+          : ui.text('Loading…', { size: TEXT, px: 6, color: 'text-weak' }),
     ])
   }
 
