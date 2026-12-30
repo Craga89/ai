@@ -1,5 +1,7 @@
 # status-band
 
+Also available [for OpenCode](opencode/README.md), desktop and terminal.
+
 A Claude Code mod that draws one status row in the hint line under the prompt, in place of a `statusLine` shell script:
 
 - model (friendly name, e.g. `Sonnet 5.5`), tokens used / context window and percentage

@@ -1,0 +1,9 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "status-band"
+name = "Status band"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Model, context, effort, worktree, Claude plan usage and the branch's pull request, along the bottom of the window"
+# Everything shown comes from this package's own server part.
+capabilities = ["server-rpc"]
