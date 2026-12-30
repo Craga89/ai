@@ -1,12 +1,13 @@
 /** @jsxImportSource @opentui/solid */
 import { execFile } from 'node:child_process'
+import { setTimeout as wait } from 'node:timers/promises'
 
 import { Plugin, usePlugin } from '@opencode/plugin/tui'
 import type { Context } from '@opencode/plugin/tui/context'
 import type { RGBA } from '@opentui/core'
 import { createEffect, createSignal, For, onCleanup } from 'solid-js'
 
-import { segments } from '../gui/band.ts'
+import { RETRY_SECONDS, segments } from '../gui/band.ts'
 import type { Status, Tone } from '../gui/band.ts'
 import { StatusBand } from './rpc.ts'
 
@@ -39,10 +40,19 @@ function Band(props: { sessionID: string }) {
     }
   }
 
+  async function loadFirst(sessionID: string): Promise<void> {
+    await load()
+    for (const seconds of RETRY_SECONDS) {
+      if (status() || sessionID !== props.sessionID) return
+      await wait(seconds * 1000, undefined, { ref: false })
+      await load()
+    }
+  }
+
   createEffect(() => {
-    void props.sessionID // again whenever another session is shown
+    const { sessionID } = props // again whenever another session is shown
     setStatus(undefined)
-    void load()
+    void loadFirst(sessionID)
   })
   const timer = setInterval(() => {
     setNow(Date.now())

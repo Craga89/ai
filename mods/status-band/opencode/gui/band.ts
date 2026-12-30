@@ -17,6 +17,9 @@ export type Status = {
   pr: Pr | null
 }
 
+// Right after a reload the server part may not answer yet, so a session's first read is tried again after each of these.
+export const RETRY_SECONDS = [1, 2, 4, 8, 16]
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 export const compact = (n: number): string =>
