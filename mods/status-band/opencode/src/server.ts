@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 
 import { Plugin } from '@opencode/plugin'
 
-import type { Limits, Pr, Status } from '../gui/band.ts'
+import type { Limits, Picked, Pr, Status } from '../gui/band.ts'
 import { readClaude, readFrame, readHeaders } from './limits.ts'
 import type { Reported } from './limits.ts'
 import { readPr, readWorktree } from './read.ts'
@@ -68,7 +68,7 @@ export default Plugin.define({
       await ctx.session.hook('http.response', event => keep(event, readHeaders(event.response.headers)), { providerID })
     await ctx.session.hook('experimental.ws.receive', event => keep(event, readFrame(event.frame)), { providerID: 'openai' })
 
-    async function status(sessionID: string): Promise<Status> {
+    async function status({ sessionID, model: picked }: { sessionID: string; model?: Picked }): Promise<Status> {
       const session = await ctx.session.get({ sessionID })
       const [messages, models, repo] = await Promise.all([
         ctx.session.context({ sessionID }),
@@ -77,7 +77,7 @@ export default Plugin.define({
       ])
       const last = messages.findLast(m => m.type === 'assistant' && m.tokens !== undefined)
       const step = last?.type === 'assistant' ? last : undefined
-      const used = session.model ?? step?.model
+      const used = picked ?? session.model ?? step?.model
       const model = models.data.find(m => m.providerID === used?.providerID && m.id === used.id)
       const login = step?.model.providerID === used?.providerID ? step?.credentialID : undefined
       return {
@@ -93,7 +93,7 @@ export default Plugin.define({
     }
 
     const registration = await ctx.rpc.register(StatusBand, {
-      status: async input => ({ ...(await status((input as { sessionID: string }).sessionID)) }),
+      status: async input => ({ ...(await status(input as { sessionID: string; model?: Picked })) }),
     })
     const changed = (sessionID: string): Promise<void> => registration.events.emit('updated', { sessionID })
 

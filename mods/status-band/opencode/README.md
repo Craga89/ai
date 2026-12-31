@@ -45,7 +45,7 @@ The limits come with the provider's replies, so the band never reads your login 
 
 `src/server.ts` runs in the OpenCode server, reads everything (limits in `src/limits.ts`) and answers over an [RPC](https://opencode.ai/docs/build/plugins/rpc). `gui/band.ts` turns the answer into segments, which `gui/init.ts` draws in the desktop app and `src/tui.tsx` in the terminal.
 
-The band refreshes after every step, when the model changes, after a `git` or `gh` command that may change the pull request, and every minute. GitHub is otherwise asked at most every two minutes. If the first read fails, as it can right after OpenCode reloads, the band tries again after 1, 2, 4, 8 and 16 seconds.
+The band refreshes after every step, as soon as you pick another model or effort, after a `git` or `gh` command that may change the pull request, and every minute. GitHub is otherwise asked at most every two minutes. If the first read fails, as it can right after OpenCode reloads, the band tries again after 1, 2, 4, 8 and 16 seconds.
 
 ## Development
 
