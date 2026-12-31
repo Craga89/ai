@@ -4,6 +4,9 @@ export type Tone = 'strong' | 'base' | 'muted' | 'success' | 'info' | 'warning' 
 export type Span = { text: string; tone: Tone }
 export type Segment = { id: string; spans: Span[]; href?: string }
 
+/** The model picked in the prompt. The session itself only learns of it when the next message is sent. */
+export type Picked = { providerID: string; id: string; variant?: string }
+
 /** How much of an allowance is used. `hours` is its length, or null for a calendar month. */
 export type Window = { hours: number | null; percent: number; resetsAt: number }
 export type Limits = {

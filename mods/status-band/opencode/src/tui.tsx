@@ -5,7 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { Plugin, usePlugin } from '@opencode/plugin/tui'
 import type { Context } from '@opencode/plugin/tui/context'
 import type { RGBA } from '@opentui/core'
-import { createEffect, createSignal, For, onCleanup } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, on, onCleanup } from 'solid-js'
 
 import { RETRY_SECONDS, segments } from '../gui/band.ts'
 import type { Status, Tone } from '../gui/band.ts'
@@ -20,7 +20,9 @@ const openLink = (href: string): void => {
 
 async function read(context: Context, sessionID: string): Promise<Status> {
   const directory = context.data.session.get(sessionID)?.location.directory
-  return (await context.client.rpc(StatusBand).status({ sessionID }, directory ? { location: { directory } } : undefined)) as Status
+  const picked = context.ui.model.current()
+  const model = picked && { providerID: picked.providerID, id: picked.modelID, ...(picked.variant ? { variant: picked.variant } : {}) }
+  return (await context.client.rpc(StatusBand).status({ sessionID, ...(model ? { model } : {}) }, directory ? { location: { directory } } : undefined)) as Status
 }
 
 function Band(props: { sessionID: string }) {
@@ -28,11 +30,13 @@ function Band(props: { sessionID: string }) {
   const [status, setStatus] = createSignal<Status>()
   const [now, setNow] = createSignal(Date.now())
 
+  let latest = 0
   async function load(): Promise<void> {
     const { sessionID } = props
+    const request = ++latest
     try {
       const answer = await read(context, sessionID)
-      if (sessionID !== props.sessionID) return // another session is on screen by now
+      if (request !== latest || sessionID !== props.sessionID) return // asked again, or another session is on screen by now
       setStatus(answer)
       setNow(Date.now())
     } catch {
@@ -49,11 +53,17 @@ function Band(props: { sessionID: string }) {
     }
   }
 
-  createEffect(() => {
-    const { sessionID } = props // again whenever another session is shown
-    setStatus(undefined)
-    void loadFirst(sessionID)
+  createEffect(
+    on(() => props.sessionID, sessionID => {
+      setStatus(undefined)
+      void loadFirst(sessionID)
+    }),
+  )
+  const picked = createMemo(() => {
+    const model = context.ui.model.current()
+    return model && [model.providerID, model.modelID, model.variant].join(' ')
   })
+  createEffect(on(picked, () => void load(), { defer: true }))
   const timer = setInterval(() => {
     setNow(Date.now())
     void load()

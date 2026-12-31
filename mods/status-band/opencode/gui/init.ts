@@ -2,7 +2,7 @@ import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
 
 import { RETRY_SECONDS, segments } from './band'
-import type { Segment, Status, Tone } from './band'
+import type { Picked, Segment, Status, Tone } from './band'
 
 const POLL_SECONDS = 60
 
@@ -18,9 +18,12 @@ const COLOR: Record<Exclude<Tone, 'merged'>, Color> = {
 // The theme has no purple meant for text, so this is GitHub's own merged colour.
 const colorOf = (view: View, tone: Tone): Color => (tone === 'merged' ? ui.hex(view.dark ? '#A371F7' : '#8250DF') : COLOR[tone])
 
-type Loaded = { status: Status | null; isLoading: boolean; isOutdated: boolean }
+type Loaded = { status: Status | null; picked: string; isLoading: boolean; isOutdated: boolean }
+
+const keyOf = (picked: Picked | undefined): string => (picked ? [picked.providerID, picked.id, picked.variant].join(' ') : '')
 
 export default plugin.defineWindow(ctx => {
+  const Composer = ctx.GetService('Composer')
   const Links = ctx.GetService('Links')
   const Server = ctx.GetService('Server')
   const Sessions = ctx.GetService('Sessions')
@@ -30,8 +33,14 @@ export default plugin.defineWindow(ctx => {
   const changed = ctx.CreateSignal()
   const loaded = new Map<string, Loaded>()
 
+  // Only the session on screen has a prompt to pick a model in.
+  function pickedIn(sessionId: string): Picked | undefined {
+    const model = Sessions.Routed()?.id === sessionId && Composer.Active() ? Composer.Model() : null
+    return model ? { providerID: model.providerId, id: model.modelId, ...(model.variant ? { variant: model.variant } : {}) } : undefined
+  }
+
   async function load(sessionId: string): Promise<void> {
-    const state = loaded.get(sessionId) ?? { status: null, isLoading: false, isOutdated: false }
+    const state = loaded.get(sessionId) ?? { status: null, picked: '', isLoading: false, isOutdated: false }
     loaded.set(sessionId, state)
     if (state.isLoading) {
       state.isOutdated = true // asked again meanwhile: read once more when this one lands
@@ -40,10 +49,12 @@ export default plugin.defineWindow(ctx => {
     state.isLoading = true
     do {
       state.isOutdated = false
+      const model = pickedIn(sessionId)
+      state.picked = keyOf(model)
       // The request goes to the server and folder that own the session, which may not be this machine's.
       const session = Sessions.Get(sessionId)
       const target: ServerRequestOptions = session ? { server: session.serverId, directory: session.directory, timeout: 60 } : { timeout: 60 }
-      const res = await Server.RpcAsync<{ output: Status }>('status-band', 'status', { sessionID: sessionId }, target)
+      const res = await Server.RpcAsync<{ output: Status }>('status-band', 'status', { sessionID: sessionId, ...(model ? { model } : {}) }, target)
       // A failed read leaves the band as it was.
       if (res.ok && res.json) state.status = res.json.output
       changed.Fire()
@@ -110,7 +121,12 @@ export default plugin.defineWindow(ctx => {
     render: (view, { sessionId }) => {
       if (!sessionId) return null
       const state = loaded.get(sessionId)
+      const picked = keyOf(pickedIn(sessionId))
       if (!state) task.defer(() => loadFirst(sessionId))
+      else if (state.picked !== picked) {
+        state.picked = picked // once per pick, however often the window draws meanwhile
+        task.defer(() => load(sessionId))
+      }
       const status = state?.status
       if (!status) return null
       // The minute is part of the version so that a usage window disappears once it has reset.

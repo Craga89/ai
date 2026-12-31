@@ -1,6 +1,6 @@
 {
   "name": "opencode-status-band",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "One row of session status: model, context, effort, worktree, Claude plan usage and the branch's pull request",
   "license": "MIT",
   "type": "module",
