@@ -3,11 +3,12 @@ import { execFile } from 'node:child_process'
 import { Plugin } from '@opencode/plugin'
 
 import type { Limits, Pr, Status } from '../gui/band.ts'
-import { readLimits, readPr, readWorktree } from './read.ts'
+import { readClaude, readFrame, readHeaders } from './limits.ts'
+import type { Reported } from './limits.ts'
+import { readPr, readWorktree } from './read.ts'
 import type { Run } from './read.ts'
 import { StatusBand } from './rpc.ts'
 
-const CLAUDE = 'claude-agent'
 const STALE_MS = 110_000 // clients ask every minute; GitHub is asked every other time
 const CHANGES_PR = /\b(gh\s+(pr|stack)|git\s+(push|checkout|switch|worktree|commit|merge))\b/
 
@@ -23,6 +24,8 @@ const runIn = (cwd: string): Run => (program, args) =>
 
 type Repo = { worktree: string | null; pr: Pr | null; at: number }
 type Tokens = { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
+
+const NOTHING: Limits = { windows: [], credits: null, isUsingExtra: false, refused: null }
 
 const total = (t: Tokens): number => t.input + t.output + t.reasoning + t.cache.read + t.cache.write
 
@@ -49,12 +52,21 @@ export default Plugin.define({
       return running
     }
 
-    // Plan usage belongs to a Claude login, so it is kept by login and shared by every session and folder that uses it.
-    async function limitsOf(credentialID: string | undefined): Promise<Limits | null> {
-      const connection = credentialID ? undefined : await ctx.integration.connection.active(CLAUDE)
-      const id = credentialID ?? (connection?.type === 'credential' ? connection.id : undefined)
-      return id ? (((await ctx.storage.get(`limits/${id}`)) as Limits | undefined) ?? null) : null
+    // Limits belong to a login, so they are kept by login and shared by every session and folder that uses it.
+    async function keyOf(providerID: string, credentialID: string | undefined): Promise<string> {
+      const connection = credentialID ? undefined : await ctx.integration.connection.active(providerID)
+      return `usage/${credentialID ?? (connection?.type === 'credential' ? connection.id : providerID)}`
     }
+    const limitsAt = async (key: string): Promise<Limits | null> => ((await ctx.storage.get(key)) as Limits | undefined) ?? null
+
+    // Claude Code reports its limits when a step ends. Others send them along with the reply, so they wait here until then.
+    const reported = new Map<string, Reported>() // by session
+    const keep = (event: { sessionID: string; kind: string }, limits: Reported | null): void => {
+      if (limits && event.kind === 'primary') reported.set(event.sessionID, limits)
+    }
+    for (const providerID of ['github-copilot', 'openai'])
+      await ctx.session.hook('http.response', event => keep(event, readHeaders(event.response.headers)), { providerID })
+    await ctx.session.hook('experimental.ws.receive', event => keep(event, readFrame(event.frame)), { providerID: 'openai' })
 
     async function status(sessionID: string): Promise<Status> {
       const session = await ctx.session.get({ sessionID })
@@ -67,13 +79,14 @@ export default Plugin.define({
       const step = last?.type === 'assistant' ? last : undefined
       const used = session.model ?? step?.model
       const model = models.data.find(m => m.providerID === used?.providerID && m.id === used.id)
-      const isClaude = used?.providerID === CLAUDE
+      const login = step?.model.providerID === used?.providerID ? step?.credentialID : undefined
       return {
         model: model?.name.replace(/^Claude /, '') ?? used?.id ?? null,
         effort: used?.variant && used.variant !== 'default' ? used.variant : null,
         tokens: step?.tokens ? total(step.tokens) : 0,
         window: model?.limit.context || null,
-        limits: isClaude ? await limitsOf(step?.model.providerID === CLAUDE ? step.credentialID : undefined) : null,
+        limits: used ? await limitsAt(await keyOf(used.providerID, login)) : null,
+        cost: session.cost,
         worktree: repo.worktree,
         pr: repo.pr,
       }
@@ -85,7 +98,7 @@ export default Plugin.define({
     const changed = (sessionID: string): Promise<void> => registration.events.emit('updated', { sessionID })
 
     const stop = new AbortController()
-    const logins = new Map<string, string>() // the Claude login of each running step, by message
+    const logins = new Map<string, { providerID: string; credentialID?: string }>() // the login of each running step, by message
     const calls = new Set<string>() // running commands that may change the pull request
     const follow = async (): Promise<void> => {
       const events = ctx.event.subscribe({
@@ -99,16 +112,22 @@ export default Plugin.define({
         const { sessionID } = event.data
         switch (event.type) {
           case 'session.step.started':
-            if (event.data.credentialID) logins.set(event.data.assistantMessageID, event.data.credentialID)
+            logins.set(event.data.assistantMessageID, { providerID: event.data.model.providerID, credentialID: event.data.credentialID })
             break
           case 'session.step.failed':
-            logins.delete(event.data.assistantMessageID)
-            break
           case 'session.step.ended': {
             const login = logins.get(event.data.assistantMessageID)
+            const news = readClaude(event.data.native) ?? reported.get(sessionID)
             logins.delete(event.data.assistantMessageID)
-            const limits = readLimits(event.data.native)
-            if (login && limits) await ctx.storage.set(`limits/${login}`, limits)
+            reported.delete(sessionID)
+            const error = event.type === 'session.step.failed' ? event.data.error : undefined
+            if (login && (!error || error.type === 'provider.quota')) {
+              const key = await keyOf(login.providerID, login.credentialID)
+              const known = await limitsAt(key)
+              const refused = error ? { until: error.retryAfterMs === undefined ? null : Date.now() + error.retryAfterMs } : null
+              // Most providers say nothing about limits, which leaves nothing to write down.
+              if (news || refused || known?.refused) await ctx.storage.set(key, { ...NOTHING, ...known, ...news, refused })
+            }
             if (repos.has(sessionID)) await changed(sessionID)
             break
           }
@@ -128,6 +147,7 @@ export default Plugin.define({
           }
           case 'session.deleted':
             repos.delete(sessionID)
+            reported.delete(sessionID)
         }
       }
     }

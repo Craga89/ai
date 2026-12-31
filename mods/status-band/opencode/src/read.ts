@@ -1,26 +1,9 @@
-import type { Limits, Pr, Window } from '../gui/band.ts'
+import type { Pr } from '../gui/band.ts'
 
 /** Runs a program in the session's folder. Null when it fails. */
 export type Run = (program: string, args: string[]) => Promise<string | null>
 
 const TRUNK = new Set(['master', 'main'])
-const KINDS: Window['kind'][] = ['five_hour', 'seven_day']
-
-type Reported = { utilization?: number; resetsAt?: number }
-type RateLimit = Reported & { rateLimitType?: string; isUsingOverage?: boolean; unifiedWindows?: Record<string, Reported | undefined> }
-
-/** The plan usage Claude Code sent with a step, which OpenCode keeps in the step's `native` metadata. */
-export function readLimits(native: unknown): Limits | null {
-  const info = (native as { rateLimit?: RateLimit } | undefined)?.rateLimit
-  if (!info) return null
-  const windows = KINDS.flatMap((kind): Window[] => {
-    // Older Claude Code versions report only the window closest to its limit.
-    const reported = info.unifiedWindows?.[kind] ?? (info.rateLimitType === kind ? info : undefined)
-    if (reported?.utilization === undefined || reported.resetsAt === undefined) return []
-    return [{ kind, percent: Math.round(reported.utilization * 100), resetsAt: reported.resetsAt * 1000 }]
-  })
-  return windows.length > 0 ? { windows, isUsingExtra: info.isUsingOverage === true } : null
-}
 
 /** The linked worktree's folder name. Null in a main checkout or outside a repository. */
 export async function readWorktree(run: Run): Promise<string | null> {
